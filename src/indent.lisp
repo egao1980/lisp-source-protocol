@@ -16,7 +16,8 @@
 (defvar *indentation* (make-hash-table :test #'equal)
   "Symbol name (upcased, no package) → indentation spec: an integer N of
 distinguished arguments, :LOCAL-DEFINITIONS for FLET-like operators,
-:PRESERVE to keep the input's relative indentation (LOOP),
+:PRESERVE to keep the input's relative indentation, :LOOP for SLIME's
+LOOP clause rule on degenerate (flush-left) input and :PRESERVE otherwise,
 (:CLAUSES N) for N distinguished arguments followed by clauses whose own
 bodies indent like a one-argument operator (HANDLER-CASE), or (:REST N) for
 arguments N columns in from the paren, aligned with the first one instead
@@ -24,12 +25,12 @@ when it is on the operator's line (COND; Emacs (&rest (&whole N …))).")
 
 (defun set-indentation (name spec)
   "Record SPEC for operator NAME. SPEC is an integer, :LOCAL-DEFINITIONS,
-:PRESERVE, (:CLAUSES N), (:REST N), (:SPECIAL N COLUMN) (N distinguished
+:PRESERVE, :LOOP, (:CLAUSES N), (:REST N), (:SPECIAL N COLUMN) (N distinguished
 arguments COLUMN in instead of 4, 0.2.8), NIL (remove), or a Swank/Emacs list
 spec such as (4 4 &BODY) or (&LAMBDA &BODY): the number of elements before
 &BODY is the distinguished-argument count, and (5 &BODY) is (:SPECIAL 1 5)."
   (let ((key (string-upcase name))
-        (value (cond ((or (integerp spec) (member spec '(:local-definitions :bindings :preserve)) (null spec)
+        (value (cond ((or (integerp spec) (member spec '(:local-definitions :bindings :preserve :loop)) (null spec)
                           (and (consp spec) (member (first spec) '(:clauses :rest :special))))
                       spec)
                      ((listp spec)
@@ -55,7 +56,7 @@ spec such as (4 4 &BODY) or (&LAMBDA &BODY): the number of elements before
     ("RESTART-CASE" :clauses 1) ("WHEN-LET" . 1) ("WHEN-LET*" . 1) ("IF-LET" . 1)
     ("IF-LET*" . 1) ("SWITCH" . 1) ("ESWITCH" . 1) ("CSWITCH" . 1) ("DESTRUCTURING-CASE" :clauses 1) ("WITH-SLOTS" . 2)
     ("WITH-ACCESSORS" . 2)
-    ("IGNORE-ERRORS" . 0) ("LAMBDA" . 1) ("LET" . :bindings) ("LET*" . :bindings) ("LOCALLY" . 0) ("LOOP" . :preserve)
+    ("IGNORE-ERRORS" . 0) ("LAMBDA" . 1) ("LET" . :bindings) ("LET*" . :bindings) ("LOCALLY" . 0) ("LOOP" . :loop)
     ("MULTIPLE-VALUE-BIND" . 2) ("MULTIPLE-VALUE-PROG1" . 1) ("PROG1" . 1) ("PROG2" . 2)
     ("PROGN" . 0) ("PROGV" . 2) ("RETURN-FROM" . 1) ("SYMBOL-MACROLET" . :bindings)
     ;; 0.2.8 (#17): SLIME's (5 &body): the protected form 5 in
@@ -125,8 +126,9 @@ arguments, WITH-* and DO-* take 1."
   forced-spec                           ; spec imposed by the parent (FLET definitions)
   head                                  ; operator name, when the head is a symbol token
   (head-kind nil)                       ; :symbol, :keyword or :other
-  (elements '())                        ; (col line keyword-p lambda-keyword-p), newest first
+  (elements '())                        ; (col line keyword-p lambda-keyword-p text), newest first
   (lambda-list-seen nil)                ; DEFMETHOD / (:method …): its lambda list opened
+  (loop-mode nil)                       ; :LOOP spec: :slime or :preserve, from its first line
   (pending 0))                          ; prefix forms still to absorb (' #' #+)
 
 (defun frame-element-count (frame) (length (frame-elements frame)))
@@ -171,11 +173,150 @@ GRANDPARENT) is a lambda list (+LAMBDA-LIST-POSITIONS+, DEFMETHOD, a
                      (eql (frame-forced-spec parent) 1))
                 (and (>= parent-index 1) (not (frame-lambda-list-seen parent))))))))
 
-(defun line-indent-for (stack base &key old-indent keyword-line lambda-keyword-line)
+;;; 0.2.9 (#21): LOOP as SLIME's lisp-indent-loop (slime-cl-indent.el, default
+;;; settings: lisp-loop-indent-subclauses t, lisp-simple-loop-indentation 2,
+;;; lisp-loop-clauses-indentation 2, lisp-loop-body-forms-indentation 3). The
+;;; keyword lists are its regexps; Emacs matches them with looking-at, so each
+;;; entry is a prefix (DO also matches DOING), after an optional : or #:.
+
+(defparameter +loop-body-keywords+ '("DO" "FINALLY" "INITIALLY")
+  "common-lisp-body-introducing-loop-macro-keyword: do(ing)?|finally|initially.")
+
+(defparameter +loop-prefix-keywords+ '("AND" "ELSE")
+  "common-lisp-prefix-loop-macro-keyword.")
+
+(defparameter +loop-conditional-keywords+ '("WHEN" "UNLESS" "IF")
+  "common-lisp-indenting-loop-macro-keyword: the clauses after them go 2 in.")
+
+(defparameter +loop-indented-keywords+
+  '("BELOW" "ABOVE" "IN" "ON" "=" "THEN" "ACROSS" "BEING" "EACH" "THE" "OF" "USING"
+    "SYMBOL" "PRESENT-SYMBOL" "EXTERNAL-SYMBOL" "FIXNUM" "FLOAT" "T" "NIL")
+  "common-lisp-indent-indented-loop-macro-keyword: a line starting with one goes
+2 past the clause before it. Its (up|down)?(from|to) part has unescaped
+parens, so it matches only (from / to): no FROM, UPTO or DOWNTO; T covers TO.")
+
+(defun loop-keyword-p (text keywords)
+  "True when TEXT starts with one of KEYWORDS (after an optional : or #:),
+case ignored."
+  (when text
+    (let ((start (cond ((and (>= (length text) 2) (string= "#:" text :end2 2)) 2)
+                       ((and (plusp (length text)) (char= (char text 0) #\:)) 1)
+                       (t 0))))
+      (some (lambda (keyword)
+              (let ((end (+ start (length keyword))))
+                (and (<= end (length text)) (string-equal keyword text :start2 start :end2 end))))
+            keywords))))
+
+(defun loop-word-p (text)
+  "TEXT starts with a word character after an optional : or #: (Emacs's
+\\(#?:\\)?\\sw)."
+  (let ((start (cond ((and (>= (length text) 2) (string= "#:" text :end2 2)) 2)
+                     ((and (plusp (length text)) (char= (char text 0) #\:)) 1)
+                     (t 0))))
+    (and (< start (length text)) (alphanumericp (char text start)))))
+
+(defun frame-loop-layout (frame old-indent)
+  "How LOOP FRAME lays out its clauses, decided on its first continuation
+line: :SLIME when that line's input indentation OLD-INDENT is at or left of
+the paren's input column (flush-left or degenerate input), else :PRESERVE.
+NIL while undecided and OLD-INDENT is unknown."
+  (or (frame-loop-mode frame)
+      (and old-indent
+           (setf (frame-loop-mode frame)
+                 (if (<= old-indent (frame-orig-open-col frame)) :slime :preserve)))))
+
+(defun slime-loop-indent (frame line-text)
+  "Column for a line directly inside LOOP FRAME, as SLIME's lisp-indent-loop
+computes it from the lines above (already indented). LINE-TEXT is the line
+without its indentation, NIL when unknown. Emacs's back-to-indentation on an
+earlier line is taken as the first loop element on that line."
+  (let* ((elements (coerce (reverse (frame-elements frame)) 'vector))
+         (n (length elements))
+         (open (frame-open-col frame))
+         (open-line (frame-open-line frame)))
+    (labels ((col (i) (first (aref elements i)))
+             (line (i) (second (aref elements i)))
+             (text (i) (or (fifth (aref elements i)) ""))
+             (list-p (i) (let ((s (text i))) (and (plusp (length s)) (char= (char s 0) #\())))
+             (line-start (i)
+               (loop for j from 1 below n when (= (line j) (line i)) return j))
+             (next-on-line (i)
+               (and (< (1+ i) n) (= (line (1+ i)) (line i)) (1+ i)))
+             (past-keyword (i)
+               ;; common-lisp-loop-advance-past-keyword-on-line
+               (let ((next (next-on-line i)))
+                 (if next (col next) (+ (col i) (length (text i)))))))
+      (cond
+        ;; "(loop" ends its line: clauses 2 in (lisp-loop-clauses-indentation,
+        ;; and lisp-simple-loop-indentation for a split simple loop)
+        ((< n 2) (+ open 2))
+        ;; simple loop, (loop (form) …): with the forms, or 2 in when split
+        ((list-p 1) (if (= (line 1) open-line) (+ open 6) (+ open 2)))
+        (t
+         (let* ((default (col 1))
+                (indented-clause (+ default 2))
+                (prev (1- n))
+                (body-p nil)
+                (body-indent nil))
+           (if (loop-keyword-p (text prev) +loop-body-keywords+)
+               ;; DO at the end of a line: its forms go 2 past the line's
+               ;; indentation, or 3 past DO when DO starts the line
+               (let ((indent (if (= (line prev) open-line) open (col (line-start prev)))))
+                 (setf body-p t
+                       body-indent (if (/= indent (col prev)) (+ indent 2) (+ (col prev) 3))))
+               (let ((p (line-start prev)))
+                 (loop while (loop-keyword-p (text p) +loop-prefix-keywords+)
+                       do (let ((next (next-on-line p)))
+                            (if next (setf p next) (progn (setf p (line-start p)) (return)))))
+                 (cond ((list-p p) (setf body-p t body-indent (col p)))
+                       ((loop-keyword-p (text p) +loop-body-keywords+)
+                        (setf body-p t body-indent (past-keyword p)))
+                       (t
+                        (when (or (loop-keyword-p (text p) +loop-conditional-keywords+)
+                                  (loop-keyword-p (text p) +loop-prefix-keywords+))
+                          (setf default (+ (col p) 2)))
+                        (setf indented-clause (+ (col p) 2)
+                              body-indent (col prev))))))
+           (let ((c (and line-text (plusp (length line-text)) (char line-text 0))))
+             (cond ((eql c #\() body-indent)
+                   ((or (null c) (eql c #\;)) (if body-p body-indent default))
+                   ((loop-keyword-p line-text +loop-indented-keywords+) indented-clause)
+                   ;; AND lines up with the clause keyword above it that is left of
+                   ;; the body (past an ELSE)
+                   ((loop-keyword-p line-text '("AND"))
+                    (or (loop for i from prev downto 1
+                              when (and (= i (line-start i)) (> (line i) (line 1))
+                                        (< (col i) body-indent) (loop-word-p (text i)))
+                                return (if (loop-keyword-p (text i) '("ELSE")) (past-keyword i) (col i)))
+                        default))
+                   (t default)))))))))
+
+(defun call-line-indent (frame keyword-line)
+  "A function call's line: with a keyword/value run on the operator's line
+when the line starts with a keyword, else with the first argument when it is
+on the operator's line, else one past the paren."
+  (let* ((n (frame-element-count frame))
+         (open-line (frame-open-line frame))
+         (first-arg (frame-element frame 1))
+         (keyword-arg
+           (and keyword-line first-arg (not (third first-arg))
+                ;; keyword/value pairs on the operator's line
+                (loop for k from 2 below n
+                      for e = (frame-element frame k)
+                      when (and (third e) (= (second e) open-line))
+                        return (and (evenp (loop for j from k below n
+                                                 count (= (second (frame-element frame j)) open-line)))
+                                    e)))))
+    (cond (keyword-arg (car keyword-arg))
+          ((and first-arg (= (second first-arg) open-line)) (car first-arg))
+          (t (1+ (frame-open-col frame))))))
+
+(defun line-indent-for (stack base &key old-indent keyword-line lambda-keyword-line line-text)
   "Indentation column for a line whose first element goes into the top frame.
 OLD-INDENT is the line's indentation in the input; KEYWORD-LINE is true when
 the line starts with a keyword, LAMBDA-KEYWORD-LINE when it starts with a
-lambda-list keyword (&key …)."
+lambda-list keyword (&key …). LINE-TEXT is the line without its indentation
+(the LOOP rule looks at its first word)."
   (let ((frame (first stack)))
     (if (null frame)
         base
@@ -213,30 +354,16 @@ lambda-list keyword (&key …)."
                             (if (<= n (second spec)) (+ open (third spec)) (+ open 2)))
                            (t
                             (when (consp spec) (setf spec (second spec)))
-                            (cond ((and (eq spec :preserve) old-indent)
+                            (cond ((and (eq spec :loop) (eq (frame-loop-layout frame old-indent) :slime))
+                                   (slime-loop-indent frame line-text))
+                                  ((and (member spec '(:preserve :loop)) old-indent)
                                    (max (1+ open) (+ old-indent (- open (frame-orig-open-col frame)))))
-                                  ((eq spec :preserve)
+                                  ((member spec '(:preserve :loop))
                                    (let ((first-arg (frame-element frame 1)))
                                      (if first-arg (car first-arg) (1+ open))))
                                   ((integerp spec) (if (<= n spec) (+ open 4) (+ open 2)))
                                   ((member spec '(:local-definitions :bindings)) (if (<= n 1) (+ open 4) (+ open 2)))
-                                  (t
-                                   (let* ((first-arg (frame-element frame 1))
-                                          (open-line (frame-open-line frame))
-                                          (keyword-arg
-                                            (and keyword-line first-arg (not (third first-arg))
-                                                 ;; keyword/value pairs on the operator's line
-                                                 (loop for k from 2 below n
-                                                       for e = (frame-element frame k)
-                                                       when (and (third e) (= (second e) open-line))
-                                                         return (and (evenp (loop for j from k below n
-                                                                                  count (= (second (frame-element frame j))
-                                                                                           open-line)))
-                                                                     e)))))
-                                     (cond (keyword-arg (car keyword-arg))
-                                           ((and first-arg (= (second first-arg) open-line))
-                                            (car first-arg))
-                                           (t (1+ open))))))))))))))))
+                                  (t (call-line-indent frame keyword-line)))))))))))))
 
 (defun token-char-p (c)
   (not (member c '(#\Space #\Tab #\Newline #\Return #\Page #\( #\) #\" #\; #\' #\` #\,))))
@@ -257,7 +384,8 @@ frame it belongs to and whether it counts (not absorbed by a prefix)."
                           (decf (frame-pending frame))
                           (incf (frame-pending frame) prefix)
                           (values frame nil))
-                         (t (push (list (col) line-number (char= (char line i) #\:) (char= (char line i) #\&))
+                         (t (push (list (col) line-number (char= (char line i) #\:) (char= (char line i) #\&)
+                                        (string (char line i)))
                                   (frame-elements frame))
                             (setf (frame-pending frame) prefix)
                             (values frame t)))))
@@ -305,6 +433,11 @@ frame it belongs to and whether it counts (not absorbed by a prefix)."
                                     ((token-char-p c) (incf i))
                                     (t (return)))))
                    (subseq line start (min i n))))
+               (note-text (frame counted text)
+                 "0.2.9 (#21): keep a token's TEXT on its element (LOOP keywords)."
+                 (when (and frame counted)
+                   (setf (fifth (first (frame-elements frame))) text))
+                 text)
                (note-head (frame counted text)
                  (when (and frame counted (= 1 (frame-element-count frame)))
                    (setf (frame-head frame) text
@@ -371,9 +504,9 @@ frame it belongs to and whether it counts (not absorbed by a prefix)."
                                          (member (char line (1+ j)) '(#\( #\")))
                                     (progn (start-element :prefix 1) (setf i (1+ j)))
                                     (multiple-value-bind (frame counted) (start-element)
-                                      (note-head frame counted (read-token)))))))))
+                                      (note-head frame counted (note-text frame counted (read-token))))))))))
                         (t (multiple-value-bind (frame counted) (start-element)
-                             (note-head frame counted (read-token))))))))))
+                             (note-head frame counted (note-text frame counted (read-token)))))))))))
       (setf (first state) stack
             (second state) in-string
             (third state) block-depth)
@@ -395,17 +528,30 @@ Second value: the line number of OFFSET. Pass both to INDENT-CODE as
              (incf line))
     (values state line)))
 
-(defun next-line-column (state base &key outer sibling-column old-indent keyword-line lambda-keyword-line)
+(defun next-line-column (state base &key outer sibling-column old-indent keyword-line lambda-keyword-line
+                                        line-text)
   "Indentation of a line that starts at the end of the indenter's STATE.
 BASE is the column of a top-level line. When the innermost open list is
 OUTER (the context stack INDENT-CODE started from), the line starts an
 element next to the code around it and gets SIBLING-COLUMN when given.
 KEYWORD-LINE / LAMBDA-KEYWORD-LINE: the line starts with a keyword / a
-lambda-list keyword (&key …)."
+lambda-list keyword (&key …). LINE-TEXT: the line without its indentation."
   (if (and sibling-column outer (eq (first state) outer))
       sibling-column
       (line-indent-for (first state) base :old-indent old-indent :keyword-line keyword-line
-                                          :lambda-keyword-line lambda-keyword-line)))
+                                          :lambda-keyword-line lambda-keyword-line :line-text line-text)))
+
+(defvar *comment-column* nil
+  "0.2.9 (#21): NIL (the default) indents a comment line like code. An
+integer, normally 40 (Emacs's comment-column in lisp-mode), indents comment
+lines as Emacs's lisp-indent-line does under indent-region: a line starting
+with a single ; goes to this column (indent-for-comment), a ;;; line keeps its
+indentation, and a ;; line indents like code either way. A ; comment after
+code is never moved, by Emacs's indent-region nor by INDENT-CODE.")
+
+(defun leading-semicolons (text)
+  "Number of ; characters TEXT starts with."
+  (or (position #\; text :test-not #'char=) (length text)))
 
 (defun indent-code (text &key (column 0) (input-column column) context (first-line 0) sibling-column)
   "TEXT with every line after the first re-indented, as if TEXT started at
@@ -437,13 +583,18 @@ Second value: the indenter state after TEXT, for NEXT-LINE-COLUMN."
                       (let* ((trimmed (string-left-trim '(#\Space #\Tab) line))
                              (old-indent (- (length line) (length trimmed)))
                              (blank (zerop (length (string-right-trim '(#\Space #\Tab #\Return) trimmed))))
-                             (indent (if blank
-                                         0
-                                         (next-line-column state base
-                                                           :outer outer :sibling-column sibling-column
-                                                           :old-indent old-indent
-                                                           :keyword-line (char= (char trimmed 0) #\:)
-                                                           :lambda-keyword-line (char= (char trimmed 0) #\&)))))
+                             (indent (cond (blank 0)
+                                          ((and *comment-column* (= 1 (leading-semicolons trimmed)))
+                                           *comment-column*)
+                                          ((and *comment-column* (<= 3 (leading-semicolons trimmed)))
+                                           old-indent)
+                                          (t
+                                           (next-line-column state base
+                                                             :outer outer :sibling-column sibling-column
+                                                             :old-indent old-indent
+                                                             :keyword-line (char= (char trimmed 0) #\:)
+                                                             :lambda-keyword-line (char= (char trimmed 0) #\&)
+                                                             :line-text trimmed)))))
                         (terpri out)
                         (unless blank
                           (write-string (make-string indent :initial-element #\Space) out)
