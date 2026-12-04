@@ -77,6 +77,69 @@
       (lines "(named-lambda walk (x)" "  (print x))")))
   (ok (equal expected (indent-code input)) (indent-code input)))
 
+;;; #21: LOOP clauses on flush-left input, as SLIME's lisp-indent-loop
+;;; (slime-cl-indent.el, default lisp-loop-* settings). Expected outputs
+;;; traced by hand through common-lisp-indent-loop-macro-1 (no Emacs on the
+;;; build host); each comment names the rule that places the line.
+(deftest-parametrize slime-loop-clauses
+    ((input expected)
+     :ids ("do-body" "do-ends-line" "do-alone" "when-and" "indented-subclause" "simple"
+           "simple-split" "loop-ends-line" "in-defun" "comment-in-body" "if-else-finally"
+           "being-using" "nested-body-form")
+     ;; clauses under the first; forms after DO line up past it
+     ((lines "(loop for x in list" "do (print x)" "(incf n))")
+      (lines "(loop for x in list" "      do (print x)" "         (incf n))"))
+     ;; DO ends the line: 2 past that line's indentation
+     ((lines "(loop for x in list do" "(print x))")
+      (lines "(loop for x in list do" "  (print x))"))
+     ;; DO alone on its line: lisp-loop-body-forms-indentation 3 past it
+     ((lines "(loop for x in list" "do" "(print x))")
+      (lines "(loop for x in list" "      do" "         (print x))"))
+     ;; WHEN indents its clause 2; AND takes the column of the clause above
+     ((lines "(loop for x in list" "when (evenp x)" "collect x" "and do (print x))")
+      (lines "(loop for x in list" "      when (evenp x)" "        collect x" "        and do (print x))"))
+     ;; IN / USING / … go 2 past the clause they continue
+     ((lines "(loop for x" "in list" "collect x)")
+      (lines "(loop for x" "        in list" "      collect x)"))
+     ;; simple loop: forms line up with the first one, or 2 in when split
+     ((lines "(loop (foo)" "(bar))") (lines "(loop (foo)" "      (bar))"))
+     ((lines "(loop" "(foo)" "(bar))") (lines "(loop" "  (foo)" "  (bar))"))
+     ;; "(loop" ends its line: clauses 2 in
+     ((lines "(loop" "for x in list" "collect x)") (lines "(loop" "  for x in list" "  collect x)"))
+     ((lines "(defun f (list)" "(loop for x in list" "collect x))")
+      (lines "(defun f (list)" "  (loop for x in list" "        collect x))"))
+     ;; a ;; line in a DO body goes with the body
+     ((lines "(loop for x in list" "do (print x)" ";; note" "(foo))")
+      (lines "(loop for x in list" "      do (print x)" "         ;; note" "         (foo))"))
+     ((lines "(loop for x in list" "if (evenp x)" "collect x into evens" "else" "collect x into odds"
+             "finally (return (values evens odds)))")
+      (lines "(loop for x in list" "      if (evenp x)" "        collect x into evens" "      else"
+             "        collect x into odds" "      finally (return (values evens odds)))"))
+     ((lines "(loop for k being the hash-keys of table" "using (hash-value v)" "collect (cons k v))")
+      (lines "(loop for k being the hash-keys of table" "        using (hash-value v)" "      collect (cons k v))"))
+     ((lines "(loop for x in list" "do (when x" "(print x))" "(foo))")
+      (lines "(loop for x in list" "      do (when x" "           (print x))" "         (foo))")))
+  (ok (equal expected (indent-code input)) (indent-code input)))
+
+(deftest loop-layout-kept-when-not-flush-left
+  ;; clauses right of the paren in the input: the input's layout is kept
+  (ok (equal (indent-code (lines "(loop for x in y" "   do (f x)" "      (g x))"))
+             (lines "(loop for x in y" "   do (f x)" "      (g x))")))
+  ;; a moved form: same layout at the new column
+  (ok (equal (indent-code (lines "(loop for x in y" "   do (f x))") :column 4 :input-column 0)
+             (lines "(loop for x in y" "       do (f x))"))))
+
+(deftest comment-column
+  (let ((input (lines "(defun f ()" "; single" ";; double" "    ;;; triple" "(foo)) ; trailing")))
+    ;; default: comment lines indent like code
+    (ok (equal (indent-code input)
+               (lines "(defun f ()" "  ; single" "  ;; double" "  ;;; triple" "  (foo)) ; trailing")))
+    ;; Emacs lisp-indent-line: ; to comment-column, ;;; kept, ;; like code
+    (let ((*comment-column* 40))
+      (ok (equal (indent-code input)
+                 (lines "(defun f ()" (concatenate 'string (make-string 40 :initial-element #\Space) "; single") "  ;; double" "    ;;; triple"
+                        "  (foo)) ; trailing"))))))
+
 (deftest indent-at-a-column
   (ok (equal (indent-code (lines "(when x" "(f))") :column 4) (lines "(when x" "      (f))")))
   ;; LOOP clauses move with the form

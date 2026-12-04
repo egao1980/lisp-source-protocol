@@ -1,5 +1,5 @@
 (defsystem "lisp-source-protocol"
-  :version "0.2.8"
+  :version "0.2.9"
   :description "Lossless Eclector CST, heuristic recovery and static analysis for Common Lisp source"
   :author "egao1980"
   :license "MIT"

@@ -138,6 +138,7 @@
    #:next-line-column
    #:learn-indentation
    #:*reindent*
+   #:*comment-column*
    ;; edit
    #:edit-error
    #:edit-input-unreadable
