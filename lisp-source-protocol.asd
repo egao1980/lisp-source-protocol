@@ -1,9 +1,10 @@
 (defsystem "lisp-source-protocol"
-  :version "0.2.10"
+  :version "0.2.11"
   :description "Lossless Eclector CST, heuristic recovery and static analysis for Common Lisp source"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("eclector" "alexandria" "uiop")
+  :depends-on ("eclector" "alexandria" "uiop"
+               (:version "diff-protocol" "0.4.0") (:version "cl-stack-pathlib" "0.10.3"))
   :serial t
   :pathname "src"
   :components ((:file "package")
