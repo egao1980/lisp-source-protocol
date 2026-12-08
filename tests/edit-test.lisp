@@ -165,3 +165,25 @@
                        (funcall op ps node "z")
                        (if (eq op #'wrap-node) (funcall op ps node "w") (funcall op ps node))))
                  'edit-not-applicable))))
+
+(deftest write-file-atomically-checks-hash
+  "lisp-source-protocol#8: pathlib atomic write with a content-hash CAS."
+  (let ((path (uiop:tmpize-pathname (merge-pathnames "lsp-cas.lisp" (uiop:temporary-directory)))))
+    (unwind-protect
+         (progn
+           (lisp-source-protocol::write-file-atomically path "(a)")
+           (let ((hash (cl-stack-pathlib:content-hash path)))
+             (lisp-source-protocol::write-file-atomically path "(b)" :expected-hash hash)
+             (ok (string= "(b)" (uiop:read-file-string path)))
+             (ok (signals (lisp-source-protocol::write-file-atomically path "(c)" :expected-hash hash)
+                          'cl-stack-pathlib:content-hash-mismatch))
+             (ok (string= "(b)" (uiop:read-file-string path)) "nothing written")))
+      (uiop:delete-file-if-exists path))))
+
+(deftest unified-diff-context-lines
+  (let ((diff (unified-diff (lines "1" "2" "3" "4" "5" "6" "7")
+                            (lines "1" "2" "3" "X" "5" "6" "7")
+                            :path "f.lisp" :context 1)))
+    (ok (eql 0 (search "--- a/f.lisp" diff)))
+    (ok (search (format nil " 3~%-4~%+X~% 5~%") diff))
+    (ok (not (search " 2" diff)) "one context line only")))
