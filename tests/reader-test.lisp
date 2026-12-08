@@ -94,3 +94,15 @@ clean, the forms after it are found, and the text round-trips."
     (ok (parsed-source-clean-p ps))
     (ok (= 1 (length (parsed-source-forms ps))))
     (ok (string= text (source-string (parsed-source-text ps))))))
+
+(deftest overflowing-number-is-a-reader-error
+  ;; lisp-mcp#32: 1d999 overflows FLOAT; it is a diagnostic on that token,
+  ;; not an ARITHMETIC-ERROR out of READ-SOURCE
+  (let* ((source (format nil "(defparameter *big* 1d999)~%(defun keep () :ok)~%"))
+         (ps (read-source source)))
+    (ok (= 2 (length (parsed-source-forms ps))))
+    (ok (not (parsed-source-clean-p ps)))
+    (let ((d (find :number-out-of-range (parsed-source-diagnostics ps) :key #'diagnostic-kind)))
+      (ok d)
+      (ok (and d (string= "1d999" (subseq source (diagnostic-start d) (diagnostic-end d))))))
+    (ok (equal "(defun keep () :ok)" (node-text (second (parsed-source-forms ps)))))))

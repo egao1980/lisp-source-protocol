@@ -81,6 +81,7 @@
    #:parsed-source-clean-p
    #:read-source
    #:read-source-file
+   #:number-out-of-range
    #:*source-features*
    ;; locate
    #:locate

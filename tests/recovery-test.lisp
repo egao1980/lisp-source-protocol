@@ -76,6 +76,12 @@
     (ok (equal (first (texts ps)) "(a)"))
     (ok (null (first-uncovered ps)))))
 
+(deftest script-header-is-not-uncovered
+  ;; #12: the #! line is left unread on purpose, so it counts as covered
+  (let ((ps (read-source (lines "#!/usr/bin/env clisp" "(defun a () 1)"))))
+    (ok (equal (texts ps) '("(defun a () 1)")))
+    (ok (null (first-uncovered ps)))))
+
 (deftest clean-source-has-no-imbalance
   ;; Column-0 parens inside a well-formed literal must not trigger a resync.
   (let ((ps (read-source (lines "(defparameter *table* '("

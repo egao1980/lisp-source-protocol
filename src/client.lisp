@@ -143,3 +143,29 @@ Elements are keywords; comparison is by name, so no symbols are interned.")
                                    (skipped-kind reason)))
                        :start (car source) :end (cdr source)
                        :value reason :children children :source text))))
+
+;;; A number token the host cannot represent (1d999 overflows FLOAT) is a
+;;; reader error on that token, as SBCL's own reader makes it, so it never
+;;; escapes READ-SOURCE as an ARITHMETIC-ERROR (lisp-mcp#32). The token reads
+;;; as 0 after recovery; its text stays in the source.
+(define-condition number-out-of-range (eclector.base:stream-position-reader-error)
+  ((token :initarg :token :reader number-out-of-range-token)
+   (cause :initarg :cause :reader number-out-of-range-cause))
+  (:report (lambda (c s)
+             (format s "Number ~A is out of range for this Lisp (~A)"
+                     (number-out-of-range-token c) (type-of (number-out-of-range-cause c))))))
+
+(defmethod eclector.reader:interpret-token :around
+    ((client source-client) stream token escape-ranges)
+  (declare (ignore escape-ranges))
+  (handler-case (call-next-method)
+    (arithmetic-error (e)
+      (restart-case
+          (error 'number-out-of-range
+                 :stream stream
+                 :stream-position (eclector.base:source-position client stream)
+                 :position-offset (- (length token)) :length (length token)
+                 :token (copy-seq token) :cause e)
+        (eclector.base:recover ()
+          :report "Read the token as 0."
+          0)))))
