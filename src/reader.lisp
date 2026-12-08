@@ -34,10 +34,10 @@
 (defun condition-kind (c)
   (intern (symbol-name (type-of c)) :keyword))
 
-(defun condition-diagnostic (c fallback)
+(defun condition-diagnostic (c fallback &key (severity :error))
   "Diagnostic for Eclector condition C. Eclector positions come from the
 client's SOURCE-POSITION, so they are already absolute; FALLBACK is used for
-plain CL reader errors."
+plain CL reader errors. SEVERITY: :ERROR, or :NOTE inside a suppressed branch."
   (multiple-value-bind (pos len)
       (if (typep c '(or eclector.base:stream-position-reader-error eclector.base:end-of-file))
           (values (+ (or (eclector.base:stream-position c) fallback)
@@ -45,7 +45,7 @@ plain CL reader errors."
                   (eclector.base:range-length c))
           (values fallback 1))
     (make-instance 'diagnostic
-                   :severity :error
+                   :severity severity
                    :kind (condition-kind c)
                    :message (princ-to-string c)
                    :start pos :end (+ pos (max len 0)))))
@@ -90,7 +90,13 @@ END, or NIL. On BROKEN, NODES and DIAGNOSTICS stop before that form."
                                    ;; #S checks for real symbols; ours are tokens by design.
                                    (unless (typep c '(or eclector.reader:structure-type-name-is-not-a-symbol
                                                       eclector.reader:slot-name-is-not-a-string-designator))
-                                     (push (condition-diagnostic c read-start) form-diags))
+                                     (push (condition-diagnostic
+                                            c read-start
+                                            ;; #13: inside an excluded #+/#- branch, syntax
+                                            ;; only another Lisp has (#_, #$) is not an error
+                                            :severity (if (eclector.reader:state-value client '*read-suppress*)
+                                                          :note :error))
+                                           form-diags))
                                    (when (eof-condition-p c) (push c eof-conditions))
                                    (eclector.base:recover c))))
                   (eclector.parse-result:read client stream nil eof))

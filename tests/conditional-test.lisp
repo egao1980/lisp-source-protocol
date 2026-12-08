@@ -197,3 +197,15 @@ missing ) does not take the conditional's prefix away from its branch."
       (ok (equal (source-string (parsed-source-text (verify-plan (first plans))))
                  (lines "(b)" "" "#-sbcl (defun a ())"))
           (format nil "features ~S" features)))))
+
+(deftest-parametrize other-lisp-syntax-in-excluded-branch-is-clean
+    ;; #13: #_ / #$ / #/ are CCL reader syntax; on another Lisp the branch is
+    ;; excluded and reads as one form, with at most a note
+    ((source) ("#+ccl (#_NSLog x)") ("#+ccl (#$foo)") ("#+ccl (#/alloc x)") ("#+ccl (foo:bar:baz)"))
+  (let ((ps (read-source source :features '(:sbcl))))
+    (ok (parsed-source-clean-p ps) source)
+    (ok (= 1 (length (parsed-source-forms ps))))
+    (ok (notany (lambda (d) (eq (diagnostic-severity d) :error)) (parsed-source-diagnostics ps)))))
+
+(deftest invalid-syntax-in-included-branch-is-still-an-error
+  (ok (not (parsed-source-clean-p (read-source "#+sbcl (#_NSLog x)" :features '(:sbcl))))))
