@@ -77,6 +77,25 @@
       (lines "(named-lambda walk (x)" "  (print x))")))
   (ok (equal expected (indent-code input)) (indent-code input)))
 
+(deftest-parametrize parameter-init-forms-are-code
+    ((input expected)
+     :ids ("key-multiple-value-bind" "optional-let" "aux-call")
+     ;; #34: the init form of an &optional / &key / &aux parameter indents as code
+     ((lines "(defun f (directory &key (command 1)" "(cl-repo (multiple-value-bind (path found)"
+             "(find-program \"x\")" "(and found path))))" "directory)")
+      (lines "(defun f (directory &key (command 1)"
+             "                      (cl-repo (multiple-value-bind (path found)"
+             "                                   (find-program \"x\")"
+             "                                 (and found path))))"
+             "  directory)"))
+     ((lines "(lambda (a &optional (x (let ((y 1))" "y)))" "x)")
+      (lines "(lambda (a &optional (x (let ((y 1))" "                          y)))" "  x)"))
+     ;; a destructuring parameter before any keyword stays a lambda list
+     ((lines "(defmacro m ((a" "b) &aux (e (f" "g)))" "a)")
+      (lines "(defmacro m ((a" "              b) &aux (e (f" "                          g)))" "  a)")))
+  (ok (equal (indent-code input) expected))
+  (ok (equal (indent-code expected) expected) "idempotent"))
+
 ;;; #21: LOOP clauses on flush-left input, as SLIME's lisp-indent-loop
 ;;; (slime-cl-indent.el, default lisp-loop-* settings). Expected outputs
 ;;; traced by hand through common-lisp-indent-loop-macro-1 (no Emacs on the

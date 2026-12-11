@@ -215,6 +215,27 @@
                                        (node-symbol-name slot))
                    when slot-name collect (format nil "~A-~A" name slot-name))))))
 
+(defun restart-names (head forms)
+  "0.4.3 (#35): restart names a form establishes or names: RESTART-CASE
+clauses, RESTART-BIND bindings, WITH-SIMPLE-RESTART, and a quoted name passed
+to INVOKE-RESTART / FIND-RESTART / INVOKE-RESTART-INTERACTIVELY."
+  (flet ((list-head (node)
+           (and node (eq (node-kind node) :list) (node-symbol-name (first (node-forms node))))))
+    (cond ((null head) nil)
+          ((string= head "RESTART-CASE")
+           (remove nil (mapcar #'list-head (cddr forms))))
+          ((string= head "RESTART-BIND")
+           (let ((bindings (second forms)))
+             (and bindings (eq (node-kind bindings) :list)
+                  (remove nil (mapcar #'list-head (node-forms bindings))))))
+          ((string= head "WITH-SIMPLE-RESTART")
+           (alexandria:ensure-list (list-head (second forms))))
+          ((member head '("INVOKE-RESTART" "FIND-RESTART" "INVOKE-RESTART-INTERACTIVELY")
+                   :test #'string=)
+           (let ((arg (second forms)))
+             (and arg (eq (node-kind arg) :quote)
+                  (alexandria:ensure-list (node-symbol-name (first (node-forms arg))))))))))
+
 (defun defined-names (sources)
   "Upcased names defined across SOURCES: any def* form at any depth outside
 quoted data (so (unless (boundp ...) (defconstant ...)) counts), slot
@@ -237,6 +258,7 @@ accessors, DEFSTRUCT functions, and any :ACCESSOR / :READER / :WRITER value."
                               (mapc #'note (slot-accessor-names node)))
                              ((string= head "DEFSTRUCT")
                               (mapc #'note (struct-defined-names node)))))
+                     (mapc #'note (restart-names head forms))
                      (loop for (key value) on forms
                            when (and value
                                      (eq (node-kind key) :symbol)

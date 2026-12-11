@@ -219,6 +219,16 @@ GRANDPARENT) is a lambda list (+LAMBDA-LIST-POSITIONS+, DEFMETHOD, a
                      (eql (frame-forced-spec parent) 1))
                 (and (>= parent-index 1) (not (frame-lambda-list-seen parent))))))))
 
+(defun parameter-init-form-p (parent parent-index grandparent)
+  "0.4.3 (#34): true when a list opened as element PARENT-INDEX of parameter
+spec PARENT, in lambda list GRANDPARENT, is code: the init form (or later) of
+an &optional / &key / &aux parameter, as SLIME's cl-indent indents it."
+  (and parent-index (>= parent-index 1)
+       grandparent (eq (frame-kind grandparent) :lambda-list)
+       (let ((keyword (find-if #'fourth (frame-elements grandparent))))
+         (and keyword
+              (member (fifth keyword) '("&optional" "&key" "&aux") :test #'string-equal)))))
+
 ;;; 0.2.9 (#21): LOOP as SLIME's lisp-indent-loop (slime-cl-indent.el, default
 ;;; settings: lisp-loop-indent-subclauses t, lisp-simple-loop-indentation 2,
 ;;; lisp-loop-clauses-indentation 2, lisp-loop-body-forms-indentation 3). The
@@ -442,7 +452,8 @@ frame it belongs to and whether it counts (not absorbed by a prefix)."
                         (parent-spec (and parent (eq parent-kind :code) (frame-spec parent)))
                         ;; 0.2.8 (#17): a lambda list, or a list inside one
                         (lambda-list (and (not (eq kind :data)) counted
-                                          (or (eq parent-kind :lambda-list)
+                                          (or (and (eq parent-kind :lambda-list)
+                                                   (not (parameter-init-form-p parent parent-index (second stack))))
                                               (lambda-list-frame-p parent parent-index (second stack))))))
                    (when (and lambda-list parent (not (eq parent-kind :lambda-list)))
                      (setf (frame-lambda-list-seen parent) t))
