@@ -139,6 +139,19 @@ packages through FIND-PACKAGE (lookup only), otherwise NAME itself."
           do (setf name pkg))
     name))
 
+(defun node-package (node &optional (default "COMMON-LISP-USER"))
+  "0.4.1 (#30): package in effect at NODE, from the top-level IN-PACKAGE
+forms before it in its tree."
+  (let ((root node))
+    (loop while (node-parent root) do (setf root (node-parent root)))
+    (let ((name default))
+      (dolist (form (node-forms root) name)
+        (when (> (node-end form) (node-start node))
+          (return name))
+        (when (equal (node-head-name form) "IN-PACKAGE")
+          (alexandria:when-let ((pkg (designator-name (second (node-forms form)))))
+            (setf name pkg)))))))
+
 (defun package-exports-p (model package-name symbol-name)
   "True when PACKAGE-NAME exports SYMBOL-NAME: from its declaration in MODEL,
 else from a host package of that name."

@@ -72,7 +72,7 @@ included) take :BODY N+1.")
             ((null head) nil)
             ((cdr (find head *role-table* :key #'first
                                           :test (lambda (h names) (member h names :test #'string-equal)))))
-            (t (let ((n (operator-indentation head)))
+            (t (let ((n (operator-indentation head (node-package form))))
                  (when (integerp n)
                    ;; a project macro's first argument list: (with-thing (x) …)
                    (if (and (>= n 1) (list-node-p (second (node-forms form)))
