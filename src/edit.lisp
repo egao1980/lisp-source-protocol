@@ -191,15 +191,17 @@ there as context (INDENT-CODE), so it indents as part of the code around it,
 and lines that start an element of the innermost of those lists at
 SIBLING-COLUMN when given. INPUT-COLUMN is where TEXT's first line started in
 the edit input. With *REINDENT* NIL, the lines after the first only move
-SHIFT columns. Second value: the indenter state after TEXT."
-  (multiple-value-bind (context line) (context-at node offset)
-    (let ((column (offset-column node offset)))
-      (if *reindent*
-          (indent-code text :column column :input-column input-column :context context
-                            :first-line line :sibling-column sibling-column)
-          (let ((moved (shift-continuation text shift)))
-            (values moved
-                    (indent-state moved 0 column (length moved) :state context :first-line line)))))))
+SHIFT columns. Operators resolve in NODE's package (#30). Second value: the
+indenter state after TEXT."
+  (let ((*indentation-package* (node-package node)))
+    (multiple-value-bind (context line) (context-at node offset)
+      (let ((column (offset-column node offset)))
+        (if *reindent*
+            (indent-code text :column column :input-column input-column :context context
+                              :first-line line :sibling-column sibling-column)
+            (let ((moved (shift-continuation text shift)))
+              (values moved
+                      (indent-state moved 0 column (length moved) :state context :first-line line))))))))
 
 (defun indent-continuation (text column)
   "Shift every line of TEXT after the first right by COLUMN spaces (not the
@@ -338,8 +340,10 @@ dotted lists have no free positions to edit."
 
 (defun context-at (node offset)
   "The indenter state at OFFSET, inside NODE's top-level form or after it, and
-the line of OFFSET counted from that form's first line (INDENT-STATE)."
-  (let ((top (top-level-ancestor node)))
+the line of OFFSET counted from that form's first line (INDENT-STATE).
+Operators resolve in NODE's package (#30)."
+  (let ((top (top-level-ancestor node))
+        (*indentation-package* (node-package node)))
     (if (<= offset (node-start top))
         (values (list '() nil 0) 0)
         (indent-state (node-string node) (node-start top) (node-column top) offset))))
@@ -750,11 +754,12 @@ HEAD's operator; a one-line NODE stays on HEAD's line."
               (let ((column (node-column node)))
                 (multiple-value-bind (context line) (context-at node (node-start node))
                   (list (make-text-edit (node-start node) (node-end node)
-                                        (indent-code (concatenate 'string open (node-text node) ")")
-                                                     :column column :context context :first-line line
-                                                     :input-column (if multi-line
-                                                                       column
-                                                                       (- column (length open))))))))
+                                        (let ((*indentation-package* (node-package node)))
+                                          (indent-code (concatenate 'string open (node-text node) ")")
+                                                       :column column :context context :first-line line
+                                                       :input-column (if multi-line
+                                                                         column
+                                                                         (- column (length open)))))))))
               (list (make-text-edit (node-start node) (node-start node) open)
                     (make-text-edit (node-end node) (node-end node) ")"))))))
 
@@ -846,8 +851,9 @@ sibling."
                (last-nl (position #\Newline head :from-end t))
                (column (cond (later
                               (multiple-value-bind (context line) (context-at node (node-start prev))
-                                (next-line-column (indent-state head 0 (node-column prev) (length head)
-                                                                :state context :first-line line)
+                                (next-line-column (let ((*indentation-package* (node-package node)))
+                                                    (indent-state head 0 (node-column prev) (length head)
+                                                                  :state context :first-line line))
                                                   0)))
                              (last-nl (+ (- (length head) last-nl 1) (length gap)))
                              (t (+ (node-column prev) (length head) (length gap))))))

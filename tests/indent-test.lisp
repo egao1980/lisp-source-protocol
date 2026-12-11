@@ -166,6 +166,50 @@
                     (lines "(define-widget w (:size 1)" "  (draw))"))))
     (reset-indentation)))
 
+;; #30: a learned macro applies where its name resolves to it, not to a
+;; same-named function (or macro) of another package
+(deftest learned-indentation-is-per-package
+  (unwind-protect
+       (let ((alpha (read-source (lines "(defpackage #:alpha (:use #:cl) (:export #:json-object))"
+                                        "(in-package #:alpha)"
+                                        "(defmacro json-object (&body entries) `(list ,@entries))")))
+             (beta (read-source (lines "(defpackage #:beta (:use #:cl) (:local-nicknames (#:a #:alpha)))"
+                                       "(in-package #:beta)"
+                                       "(defun json-object (&rest kvs) kvs)")))
+             (gamma (read-source (lines "(defpackage #:gamma (:use #:cl #:alpha))")))
+             (delta (read-source (lines "(defpackage #:delta (:use #:cl))"
+                                        "(in-package #:delta)"
+                                        "(defmacro json-object (name &body entries) `(list ,name ,@entries))")))
+             (call (lines "(json-object \"a\" 1" "\"b\" 2)"))
+             (aligned (lines "(json-object \"a\" 1" "             \"b\" 2)"))
+             (body (lines "(json-object \"a\" 1" "  \"b\" 2)"))
+             (one-arg (lines "(json-object" "    \"a\"" "  \"b\" 2)")))
+         (ok (= 2 (learn-indentation (list alpha beta gamma delta))))
+         (ok (eql 0 (operator-indentation "json-object" "ALPHA")))
+         (ok (null (operator-indentation "json-object" "BETA")))
+         (ok (eql 0 (operator-indentation "json-object" "GAMMA")) "used package")
+         (ok (eql 0 (operator-indentation "a:json-object" "BETA")) "local nickname")
+         (ok (eql 1 (operator-indentation "json-object" "DELTA")))
+         (ok (null (operator-indentation "json-object" "OTHER")))
+         (ok (eql 0 (operator-indentation "json-object" nil)) "no package: bare name")
+         ;; each package indents its own way, and the result is a fixed point
+         (loop for (package input expected) in (list (list "BETA" call aligned) (list "ALPHA" call body)
+                                                     (list "DELTA" (lines "(json-object" "\"a\"" "\"b\" 2)") one-arg))
+               do (let ((*indentation-package* package))
+                    (ok (equal (indent-code input) expected) package)
+                    (ok (equal (indent-code expected) expected) package)))
+         ;; edits take the package from the file's IN-PACKAGE
+         (flet ((edit (package)
+                  (run-op (lines (format nil "(in-package #:~A)" package) "(defun f ()" "  (old))")
+                          '(1 3) #'replace-node call)))
+           (ok (equal (edit "beta")
+                      (lines "(in-package #:beta)" "(defun f ()"
+                             "  (json-object \"a\" 1" "               \"b\" 2))")))
+           (ok (equal (edit "alpha")
+                      (lines "(in-package #:alpha)" "(defun f ()"
+                             "  (json-object \"a\" 1" "    \"b\" 2))")))))
+    (reset-indentation)))
+
 (deftest edits-reindent-inserted-code
   (ok (equal (run-op (lines "(defun f ()" "  (old))") '(0 3) #'replace-node
                      (lines "(when x" "(foo)" "(bar))"))

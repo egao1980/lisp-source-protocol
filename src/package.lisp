@@ -117,6 +117,7 @@
    #:package-exports-p
    #:source-packages
    #:package-at
+   #:node-package
    #:resolve-symbol-token
    #:node-symbol-identity
    #:find-references
@@ -134,6 +135,7 @@
    #:set-indentation
    #:reset-indentation
    #:operator-indentation
+   #:*indentation-package*
    #:indent-code
    #:indent-state
    #:next-line-column

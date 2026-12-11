@@ -23,6 +23,12 @@ bodies indent like a one-argument operator (HANDLER-CASE), or (:REST N) for
 arguments N columns in from the paren, aligned with the first one instead
 when it is on the operator's line (COND; Emacs (&rest (&whole N …))).")
 
+(defvar *indentation-package* nil
+  "0.4.1 (#30): name of the package in effect where the code being indented
+sits, or NIL when unknown. Macros LEARN-INDENTATION records are keyed by
+their home package and found by resolving the operator in this package;
+with NIL they match by bare name.")
+
 (defun set-indentation (name spec)
   "Record SPEC for operator NAME. SPEC is an integer, :LOCAL-DEFINITIONS,
 :PRESERVE, :LOOP, (:CLAUSES N), (:REST N), (:SPECIAL N COLUMN) (N distinguished
@@ -100,22 +106,60 @@ FLET-like definitions' the element after the name.")
          (colon (position #\: name :from-end t)))
     (if colon (subseq name (1+ colon)) name)))
 
-(defun operator-indentation (name)
-  "Spec for operator NAME (any case, optional package prefix), or NIL for a
-function call. Unknown DEF* / DEFINE-* operators take 2 distinguished
+(defun symbol-text-token (text)
+  "TEXT, a symbol as written (pkg:name, pkg::name, :name or name), as an
+upcased SYMBOL-TOKEN; | escapes are dropped."
+  (let* ((clean (string-upcase (remove #\| text)))
+         (colon (position #\: clean)))
+    (cond ((null colon) (make-symbol-token :current clean nil))
+          ((zerop colon) (make-symbol-token :keyword (string-left-trim ":" clean) nil))
+          (t (let ((internal (and (< (1+ colon) (length clean)) (char= (char clean (1+ colon)) #\:))))
+               (make-symbol-token (subseq clean 0 colon)
+                                  (subseq clean (+ colon (if internal 2 1)))
+                                  internal))))))
+
+(defun learned-key (home name)
+  "*INDENTATION* key of a learned macro: HOME:NAME."
+  (concatenate 'string home ":" (string-upcase name)))
+
+(defun learned-indentation (name package)
+  "0.4.1 (#30): the spec LEARN-INDENTATION recorded for operator NAME (upcased
+text) read in PACKAGE, and whether one applies. With a package (or a
+package-qualified NAME) only the macro NAME resolves to counts; without one
+the first macro learned under NAME's bare name."
+  (multiple-value-bind (bare-spec found) (gethash (cons :learned (bare-operator-name name)) *indentation*)
+    (if (not found)
+        (values nil nil)
+        (let ((model (gethash :package-model *indentation*))
+              (token (symbol-text-token name)))
+          (if (and model (or package (stringp (symbol-token-package token))))
+              (multiple-value-bind (home symbol)
+                  (resolve-symbol-token model token (or package "COMMON-LISP-USER"))
+                (if home
+                    (gethash (learned-key home symbol) *indentation*)
+                    (values nil nil)))
+              (values bare-spec t))))))
+
+(defun operator-indentation (name &optional (package *indentation-package*))
+  "Spec for operator NAME (any case, optional package prefix) read in PACKAGE
+(default *INDENTATION-PACKAGE*), or NIL for a function call. A rule for the
+whole name wins, then a learned macro (LEARNED-INDENTATION), then a rule for
+the bare name. Unknown DEF* / DEFINE-* operators take 2 distinguished
 arguments, WITH-* and DO-* take 1."
   (let* ((name (string-upcase name))
-         (colon (position #\: name :from-end t))
-         (bare (if colon (subseq name (1+ colon)) name)))
+         (bare (bare-operator-name name)))
     (multiple-value-bind (spec found) (gethash name *indentation*)
       (if found
           spec
-          (multiple-value-bind (spec found) (gethash bare *indentation*)
-            (cond (found spec)
-                  ((and (> (length bare) 3) (string= "DEF" bare :end2 3)) 2)
-                  ((and (> (length bare) 5) (string= "WITH-" bare :end2 5)) 1)
-                  ((and (> (length bare) 3) (string= "DO-" bare :end2 3)) 1)
-                  (t nil)))))))
+          (multiple-value-bind (spec found) (learned-indentation name package)
+            (if found
+                spec
+                (multiple-value-bind (spec found) (gethash bare *indentation*)
+                  (cond (found spec)
+                        ((and (> (length bare) 3) (string= "DEF" bare :end2 3)) 2)
+                        ((and (> (length bare) 5) (string= "WITH-" bare :end2 5)) 1)
+                        ((and (> (length bare) 3) (string= "DO-" bare :end2 3)) 1)
+                        (t nil)))))))))
 
 ;;; The scanner
 
@@ -129,7 +173,8 @@ arguments, WITH-* and DO-* take 1."
   (elements '())                        ; (col line keyword-p lambda-keyword-p text), newest first
   (lambda-list-seen nil)                ; DEFMETHOD / (:method …): its lambda list opened
   (loop-mode nil)                       ; :LOOP spec: :slime or :preserve, from its first line
-  (pending 0))                          ; prefix forms still to absorb (' #' #+)
+  (pending 0)                          ; prefix forms still to absorb (' #' #+)
+  (package *indentation-package*))
 
 (defun frame-element-count (frame) (length (frame-elements frame)))
 
@@ -140,7 +185,8 @@ arguments, WITH-* and DO-* take 1."
 
 (defun frame-spec (frame)
   (or (frame-forced-spec frame)
-      (and (eq (frame-head-kind frame) :symbol) (operator-indentation (frame-head frame)))))
+      (and (eq (frame-head-kind frame) :symbol)
+           (operator-indentation (frame-head frame) (frame-package frame)))))
 
 (defun lambda-list-line-indent (frame lambda-keyword-line)
   "0.2.8 (#17): SLIME's default &lambda for a line in lambda-list FRAME (with
@@ -646,22 +692,42 @@ there is no &BODY."
 (defun learn-indentation (sources)
   "Record the indentation of every DEFMACRO with a &BODY parameter in SOURCES
 (parsed sources), so code calling those macros indents like their definition
-says. Returns the number of macros learned."
-  (let ((learned 0))
-    (labels ((walk (form)
+says. 0.4.1 (#30): a macro is keyed by its home package (the IN-PACKAGE and
+DEFPACKAGE forms of SOURCES and earlier calls), so it applies where its name
+resolves to it, and by bare name only where the package is unknown
+(*INDENTATION-PACKAGE* NIL). Names with a rule in *INDENTATION* keep it.
+Returns the number of macros learned."
+  (let* ((previous (gethash :package-model *indentation*))
+         (model (build-package-model
+                 (union (and previous (package-model-sources previous)) sources)))
+         (learned 0))
+    (setf (gethash :package-model *indentation*) model)
+    (labels ((learn (ps form name n)
+               (multiple-value-bind (home symbol)
+                   (resolve-symbol-token model (node-value name) (package-at ps (node-start form)))
+                 (when home
+                   (let ((key (learned-key home symbol))
+                         (bare (cons :learned (string-upcase symbol))))
+                     (unless (nth-value 1 (gethash key *indentation*))
+                       (setf (gethash key *indentation*) n)
+                       (unless (nth-value 1 (gethash bare *indentation*))
+                         (setf (gethash bare *indentation*) n))
+                       (incf learned))))))
+             (walk (ps form)
                (let ((head (node-head-name form)))
                  (cond ((null head))
                        ((string-equal head "DEFMACRO")
                         (destructuring-bind (&optional op name lambda-list &rest body) (node-forms form)
                           (declare (ignore op body))
                           (let ((symbol (and name (node-symbol-name name))))
-                            (when (and symbol lambda-list (eq (node-kind lambda-list) :list))
+                            (when (and symbol (symbol-token-p (node-value name))
+                                       lambda-list (eq (node-kind lambda-list) :list))
                               (let ((n (macro-lambda-list-indentation lambda-list)))
                                 (when (and n (not (gethash (string-upcase symbol) *indentation*)))
-                                  (set-indentation symbol n)
-                                  (incf learned)))))))
+                                  (learn ps form name n)))))))
                        ((member head '("PROGN" "EVAL-WHEN") :test #'string-equal)
-                        (mapc #'walk (node-forms form)))))))
+                        (dolist (f (node-forms form)) (walk ps f)))))))
       (dolist (ps sources)
-        (mapc #'walk (parsed-source-forms ps))))
+        (dolist (form (parsed-source-forms ps))
+          (walk ps form))))
     learned))
