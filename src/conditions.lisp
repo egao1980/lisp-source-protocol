@@ -10,24 +10,34 @@
   ((step :initarg :step :initform nil :reader locator-not-found-step
          :documentation "1-based index of the selector step that found nothing, or NIL.")
    (close :initarg :close :initform '() :reader locator-not-found-close
-          :documentation "Nodes near what that step asked for, at its level."))
+          :documentation "Nodes near what that step asked for, at its level.")
+   (detail :initarg :detail :initform nil :reader locator-not-found-detail
+           :documentation "For a pattern: how far the closest form matched, or NIL."))
   (:report (lambda (c s)
              (let ((locator (locator-error-locator c))
-                   (step (locator-not-found-step c)))
-               (if (and (consp locator) (eq (first locator) :select))
-                   (format s "No form matches selector ~S~@[: step ~A found nothing~]~@[; close: ~{~A~^, ~}~]"
-                           (selector-text locator)
-                           (and step (format nil "~D (~A)" step (getf (cddr (nth step locator)) :text)))
-                           (loop for n in (locator-not-found-close c)
-                                 collect (or (node-selector n) (format nil "path:~{~D~^.~}" (node-path n)))))
-                   (format s "No form matches locator ~S" locator))))))
+                   (step (locator-not-found-step c))
+                   (close (loop for n in (locator-not-found-close c)
+                                collect (or (node-selector n) (format nil "path:~{~D~^.~}" (node-path n))))))
+               (case (and (consp locator) (first locator))
+                 (:select
+                  (format s "No form matches selector ~S~@[: step ~A found nothing~]~@[; close: ~{~A~^, ~}~]"
+                          (selector-text locator)
+                          (and step (format nil "~D (~A)" step (getf (cddr (nth step locator)) :text)))
+                          close))
+                 (:pattern
+                  (format s "No form matches pattern ~A~@[: ~A~]~@[; close: ~{~A~^, ~}~]"
+                          (render-pattern (second locator)) (locator-not-found-detail c) close))
+                 (t (format s "No form matches locator ~S" locator)))))))
 
 (define-condition ambiguous-locator (locator-error)
   ((candidates :initarg :candidates :reader ambiguous-locator-candidates))
   (:report (lambda (c s)
              (let ((locator (locator-error-locator c)))
-               (format s "Locator ~S matches ~D forms: ~{~A~^, ~}"
-                       (if (and (consp locator) (eq (first locator) :select)) (selector-text locator) locator)
+               (format s "Locator ~A matches ~D forms: ~{~A~^, ~}"
+                       (case (and (consp locator) (first locator))
+                         (:select (format nil "~S" (selector-text locator)))
+                         (:pattern (render-pattern (second locator)))
+                         (t (format nil "~S" locator)))
                        (length (ambiguous-locator-candidates c))
                        (loop for n in (ambiguous-locator-candidates c)
                              repeat 10

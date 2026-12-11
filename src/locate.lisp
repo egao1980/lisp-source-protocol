@@ -161,14 +161,23 @@ own-line comment starts LINE."
           (push block blocks))))
     (nreverse blocks)))
 
+(defparameter +locator-kinds+
+  '(:path :line :offset :comment :hash :definition :select :either :pattern)
+  "Heads of locator lists. Any other form given to LOCATE is a pattern: no
+pattern operator shares a name with these.")
+
 (defun locate (parsed locator)
   "Resolve LOCATOR to exactly one node. Signals LOCATOR-NOT-FOUND, or
 AMBIGUOUS-LOCATOR with a USE-VALUE restart taking one of the candidates.
+The main locator is a pattern (PATTERN-NODES): a list form such as
+(defun foo ___), (:pattern form), or a string starting with (. A list headed
+by one of +LOCATOR-KINDS+ is that locator; a string is STRING-LOCATOR's.
 (:LINE N) on a line that a top-level comment starts gives the comment block
-starting there, like (:COMMENT N). A string is a selector (PARSE-SELECTOR);
-(:EITHER a b) is A, or B when A finds nothing."
-  (when (stringp locator)
-    (setf locator (parse-selector locator)))
+starting there, like (:COMMENT N). (:EITHER a b) is A, or B when A finds
+nothing."
+  (setf locator (cond ((stringp locator) (string-locator locator))
+                      ((and (consp locator) (find (first locator) +locator-kinds+)) locator)
+                      (t (list :pattern locator))))
   (flet ((one (candidates)
            (cond ((null candidates) (error 'locator-not-found :locator locator))
                  ((rest candidates)
@@ -200,6 +209,7 @@ starting there, like (:COMMENT N). A string is a selector (PARSE-SELECTOR);
                        (comment-block-from comment)
                        (node-at-offset parsed offset))))))
       (:select (one (select-nodes parsed locator)))
+      (:pattern (one (pattern-nodes parsed locator)))
       (:either (destructuring-bind (first second) (rest locator)
                  (handler-case (locate parsed first)
                    (locator-not-found () (locate parsed second)))))
