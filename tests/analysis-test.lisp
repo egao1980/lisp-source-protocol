@@ -82,6 +82,19 @@
       (ok (= 1 (count :missing-docstring kinds :key #'car)) "WIDGET has no docstring")
       (ok (search "WIDGET" (cdr (find :missing-docstring kinds :key #'car)))))))
 
+(deftest restart-names-are-defined
+  ;; #35: names established by RESTART-CASE / RESTART-BIND / WITH-SIMPLE-RESTART
+  ;; or invoked by a quoted name count as defined
+  (let* ((source (read-source
+                  (lines "(defpackage #:p (:use #:cl) (:export #:keep-waiting #:interrupt #:skip #:again #:retry-it #:ghost))"
+                         "(in-package #:p)"
+                         "(defun f () (restart-case (g) (keep-waiting () nil) (interrupt () :report \"x\" nil)))"
+                         "(defun h () (restart-bind ((skip (lambda () 1))) (with-simple-restart (again \"x\") (g))))"
+                         "(defun k () (invoke-restart 'retry-it))")))
+         (diagnostics (lint source :model (build-package-model (list source)) :rules '(:undefined-export))))
+    (ok (= 1 (length diagnostics)) "only GHOST is undefined")
+    (ok (search "GHOST" (diagnostic-message (first diagnostics))))))
+
 (deftest missing-in-package
   (ok (member :missing-in-package (lint-kinds "(defun f () 1)" :rules '(:missing-in-package))))
   (ok (null (lint-kinds (lines "(in-package :x)" "(defun f () 1)") :rules '(:missing-in-package))))
