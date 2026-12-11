@@ -589,7 +589,7 @@ an index or * costs extra."
                  (text (if indexed
                            (format nil "~A[~D]" (render-test test) (1+ p))
                            (render-test test)))
-                 (score (cond ((and (not indexed) (eq (first test) :definition)) 0)
+                 (score (cond ((eq (first test) :definition) (if indexed 6 0))
                               ((and (not indexed) (eq (first test) :role)) 1)
                               (t (+ (max 2 (min 12 (length text)))
                                     (if indexed 6 0)

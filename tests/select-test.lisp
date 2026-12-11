@@ -157,6 +157,10 @@
                canonical)
         selector)))
 
+(deftest node-selector-indexes-duplicate-definitions
+  (let ((ps (read-source (lines "#+sbcl (defun impl () 1)" "#-sbcl (defun impl () 2)"))))
+    (ok (equal (node-selector (locate ps '(:path 1 1))) "defun impl[2]"))))
+
 (deftest node-selector-round-trips-over-the-corpus
   (let ((checked 0) (failed '()))
     (dolist (f (corpus-files))
