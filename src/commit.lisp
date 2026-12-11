@@ -63,3 +63,29 @@ matches the parsed text. Returns an EDIT-RESULT."
                      :diff (unified-diff (source-string (parsed-source-text parsed))
                                          (source-string (parsed-source-text new))
                                          :path (if path (file-namestring path) "source"))))))
+
+(defun squash-plans (plans &key (operation :batch))
+  "One plan, against the first plan's source, with the text of PLANS applied
+in order. Each later plan must be made against the verified result of the one
+before it (VERIFY-PLAN's value). Its one edit spans the text that changed;
+its form delta is the sum of theirs. NIL for no plans."
+  (when plans
+    (let* ((first-parsed (edit-plan-parsed (first plans)))
+           (old (source-string (parsed-source-text first-parsed)))
+           (new (loop with text = old
+                      for plan in plans
+                      do (unless (string= text (source-string (parsed-source-text (edit-plan-parsed plan))))
+                           (error "squash-plans: ~S is not made against the text the plan before it leaves" plan))
+                         (setf text (plan-text plan))
+                      finally (return text)))
+           (prefix (or (mismatch old new) (length old)))
+           (suffix (let ((m (mismatch old new :from-end t)))
+                     ;; common tail, not overlapping the common head
+                     (min (- (length old) (or m 0)) (- (length old) prefix) (- (length new) prefix)))))
+      (make-instance 'edit-plan
+                     :parsed first-parsed :operation operation
+                     :form-delta (reduce #'+ plans :key #'edit-plan-form-delta)
+                     :edits (if (string= old new)
+                                '()
+                                (list (make-text-edit prefix (- (length old) suffix)
+                                                      (subseq new prefix (- (length new) suffix)))))))))

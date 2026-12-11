@@ -38,7 +38,7 @@ Lossless Common Lisp source trees on [Eclector](https://github.com/s-expressioni
 
 ## Structural editing
 
-Operations never write text: each returns an `edit-plan` (non-overlapping replacements + expected top-level form delta). `verify-plan` re-reads the result and signals `edit-would-unbalance` if it adds a reader error or imbalance, or changes the form count unexpectedly. `commit-plan` verifies, checks `:expected-hash` and the file on disk (`stale-source`, `continue` restart), writes atomically and returns an `edit-result` with a unified diff.
+Operations never write text: each returns an `edit-plan` (non-overlapping replacements + expected top-level form delta). `verify-plan` re-reads the result and signals `edit-would-unbalance` if it adds a reader error or imbalance, or changes the form count unexpectedly. `commit-plan` verifies, checks `:expected-hash` and the file on disk (`stale-source`, `continue` restart), writes atomically and returns an `edit-result` with a unified diff. `squash-plans` folds a chain of plans (each made against the verified result of the one before) into one plan against the first source, for a batch that is verified and written once (0.2.12).
 
 ```lisp
 (let* ((ps (stack-lisp-source:read-source-file "src/foo.lisp"))

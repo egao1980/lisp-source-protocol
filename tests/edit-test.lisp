@@ -187,3 +187,25 @@
     (ok (eql 0 (search "--- a/f.lisp" diff)))
     (ok (search (format nil " 3~%-4~%+X~% 5~%") diff))
     (ok (not (search " 2" diff)) "one context line only")))
+
+(deftest squash-plans-folds-a-chain
+  "A batch: each plan is made against the verified result of the one before;
+the squashed plan, against the first source, gives the same text."
+  (let* ((ps0 (read-source (format nil "(defun a () 1)~%~%(defun b () 2)~%~%(defun c () 3)~%")))
+         (p1 (replace-node ps0 (node-at-path ps0 '(0)) "(defun a () :one)"))
+         (ps1 (verify-plan p1))
+         (p2 (insert-after ps1 (node-at-path ps1 '(1)) "(defun b2 () :new)"))
+         (ps2 (verify-plan p2))
+         (p3 (replace-node ps2 (node-at-path ps2 '(2 3)) ":newer"))
+         (ps3 (verify-plan p3))
+         (squashed (squash-plans (list p1 p2 p3))))
+    (ok (eq ps0 (edit-plan-parsed squashed)))
+    (ok (= 1 (edit-plan-form-delta squashed)))
+    (ok (= 1 (length (edit-plan-edits squashed))) "one edit spanning the changes")
+    (ok (string= (plan-text squashed) (source-string (parsed-source-text ps3))))
+    (ok (string= (source-string (parsed-source-text (verify-plan squashed)))
+                 (format nil "(defun a () :one)~%~%(defun b () 2)~%~%(defun b2 () :newer)~%~%(defun c () 3)~%")))
+    (ok (null (squash-plans '())))
+    (ok (signals (squash-plans (list p1 p3))) "a plan not made on the text before it")
+    (let ((undo (replace-node ps1 (node-at-path ps1 '(0)) "(defun a () 1)")))
+      (ok (null (edit-plan-edits (squash-plans (list p1 undo)))) "no net change, no edit"))))
