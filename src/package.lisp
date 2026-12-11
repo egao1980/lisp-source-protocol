@@ -198,4 +198,5 @@
    #:comment-block-node
    #:comment-block-p
    #:comment-block-at
-   #:comment-blocks))
+   #:comment-blocks
+   #:squash-plans))
