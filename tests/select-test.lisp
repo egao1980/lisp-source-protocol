@@ -202,6 +202,26 @@
     (let ((c (handler-case (locate ps "defmethod area") (ambiguous-locator (c) c))))
       (ok (search "(defmethod area ((s square)) ___)" (princ-to-string c))))))
 
+(deftest-parametrize pattern-misses-report-close-matches
+    ((pattern wanted)
+     ("(:in (defun foo ___) (:deep (setq ___)))" "no `(setq …)`; close: (setf a x), (setf a y)")
+     ("(:in (defun foo ___) (sett ___))" "no `(sett …)`; close: (setf a x), (setf a y)")
+     ("(:in \"defun foo\" (sett ___))" "close: (setf a x), (setf a y)")
+     ("(:in (defun foo ___) (let (zz) ___))" "matched `(let (` but not `zz` next")
+     ("(:in (defun foo ___) (:in (flet ___) (sett ___)))" "No form matches")
+     ("(:in (defun upgrade-asdf ___) (:decls))" "No form matches")
+     ("(:nth 1 (:in (defun foo ___) (sett ___)))" "close: (setf a x), (setf a y)")
+     ("(:in (defun foo ___) (:nth 1 (sett ___)))" "close: (setf a x), (setf a y)")
+     ("(:near 3 (sett ___))" "close: (setf a x), (setf a y)")
+     ("(:nth 1 (sett ___))" "close: (setf a x), (setf a y)")
+     ("(:deep (sett ___))" "close: (setf a x), (setf a y)")
+     ("(:target (sett ___))" "close: (setf a x), (setf a y)")
+     ("(defun zzz (:args) ___)" "close: (defun foo ___)"))
+  (let ((text (handler-case (progn (locate (read-source *select-source*) pattern) "found")
+                (locator-not-found (c) (princ-to-string c)))))
+    (ok (search wanted text) pattern)
+    (ok (search pattern text) "the report names the pattern")))
+
 (deftest-parametrize printed-patterns
     ((locator printed)
      ("defun foo" "(defun foo ___)")

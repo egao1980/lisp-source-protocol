@@ -767,27 +767,39 @@ value after :k. A (:child X) whose X is a role takes CONTEXT's role forms."
         (t pattern)))
 
 (defun pattern-core (p)
-  "P without the picking and navigation around it: what partial matches try."
-  (if (find (pattern-op p) '(:target :nth :near :deep :child :top :key))
-      (pattern-core (car (last p)))
-      p))
+  "P without the picking, context and navigation around it: what partial
+matches try."
+  (case (pattern-op p)
+    ((:target :nth :near :deep :child :top :key) (pattern-core (car (last p))))
+    (:in (pattern-core (third p)))
+    (t p)))
 
 (defun pattern-partials (root p &key (limit 5))
-  "→ (values nodes detail): the forms P got furthest into, best first, and
-what the best one matched before it failed."
+  "→ (values nodes detail): the forms below ROOT that P got furthest into,
+best first, and what the best one matched before it failed. With none, the
+forms whose head is like P's."
   (let ((core (pattern-core p)) (scored '()))
     (with-picks
-        (dolist (n (step-descendants root))
-          (let ((*tracking* t) (*trail* '()) (*partial* nil))
-            (match-node core n nil)
-            (when (and *partial* (> (first *partial*) 1))
-              (push (cons n *partial*) scored)))))
+      (dolist (n (step-descendants root))
+        (let ((*tracking* t) (*trail* '()) (*partial* nil))
+          (match-node core n nil)
+          (when (and *partial* (> (first *partial*) 1))
+            (push (cons n *partial*) scored)))))
     (setf scored (stable-sort (nreverse scored) #'> :key #'second))
-    (values (mapcar #'first (subseq scored 0 (min limit (length scored))))
-            (when scored
-              (destructuring-bind (depth text wanted) (rest (first scored))
-                (declare (ignore depth))
-                (format nil "matched `~A` ~A" text wanted))))))
+    (if scored
+        (values (mapcar #'first (subseq scored 0 (min limit (length scored))))
+                (destructuring-bind (depth text wanted) (rest (first scored))
+                  (declare (ignore depth))
+                  (format nil "matched `~A` ~A" text wanted)))
+        (let* ((key (pattern-key core))
+               (similar (and (eq (car key) :head)
+                             (remove-if-not (lambda (n)
+                                              (let ((h (step-head-name n)))
+                                                (and h (>= (length h) (min 3 (length (cdr key))))
+                                                     (similar-name-p (cdr key) h))))
+                                            (step-descendants root)))))
+          (values (subseq similar 0 (min limit (length similar)))
+                  (and similar (format nil "no `(~(~A~) …)`" (cdr key))))))))
 
 (defun sort-by-distance (nodes line)
   "NODES nearest LINE first; a tie keeps file order (the enclosing form first)."
@@ -803,6 +815,16 @@ what the best one matched before it failed."
                                 :detail (format nil "its context ~A finds nothing~@[: ~A~]"
                                                 (if (stringp c) (prin1-to-string c) (render-pattern c))
                                                 (locator-not-found-detail e))))))
+
+(defun pattern-scope (parsed p whole)
+  "The node P's matches are searched below: the innermost (:in C …)
+context's node, else the file root."
+  (let ((root (parsed-source-root parsed)))
+    (case (pattern-op p)
+      (:in (let ((inner (pattern-scope parsed (third p) whole)))
+             (if (eq inner root) (context-node parsed (second p) whole) inner)))
+      ((:nth :near) (pattern-scope parsed (third p) whole))
+      (t root))))
 
 (defun search-pattern (parsed p scope whole)
   "→ (values nodes ordered): P's matches below SCOPE (NIL: the whole file);
@@ -838,7 +860,7 @@ came closest."
          (whole (list :pattern p)))
     (multiple-value-bind (nodes ordered) (search-pattern parsed p nil whole)
       (cond ((null nodes)
-             (multiple-value-bind (close detail) (pattern-partials (parsed-source-root parsed) p)
+             (multiple-value-bind (close detail) (pattern-partials (pattern-scope parsed p whole) p)
                (error 'locator-not-found :locator whole :close close :detail detail)))
             (ordered (list (first nodes)))
             (t nodes)))))
