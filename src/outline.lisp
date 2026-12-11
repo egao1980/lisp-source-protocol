@@ -66,31 +66,27 @@
       (:string (node-value node)))))
 
 (defun outline (parsed)
-  "Top-level definitions of PARSED, descending into PROGN / EVAL-WHEN / LOCALLY
-and into #+/#- branches, whether the reading features include them or not."
+  "Top-level definitions of PARSED, descending into PROGN / EVAL-WHEN / LOCALLY,
+into #+/#- branches, whether the reading features include them or not, and
+into the body of a non-definition wrapper such as a project &body macro
+(TOP-LEVEL-FORMS)."
   (let ((entries '())
         (package nil))
-    (labels ((visit (form)
-               (let ((head (node-head-name form))
-                     (forms (node-forms form)))
-                 (cond ((eq (node-kind form) :feature-conditional)
-                        (mapc #'visit (feature-conditional-forms form)))
-                       ((null head))
-                       ((member head '("PROGN" "EVAL-WHEN" "LOCALLY") :test #'string=)
-                        (mapc #'visit (rest forms)))
-                       ((string= head "IN-PACKAGE")
-                        (setf package (package-designator-name (second forms)))
-                        (push (make-instance 'outline-entry :kind "in-package"
-                                                            :name package :node form)
-                              entries))
-                       ((definition-operator-p head)
-                        (push (make-instance 'outline-entry
-                                             :kind (string-downcase head)
-                                             :name (or (definition-name-string form) "")
-                                             :node form
-                                             :docstring (form-docstring head forms)
-                                             :lambda-list (form-lambda-list head forms)
-                                             :package package)
-                              entries))))))
-      (mapc #'visit (parsed-source-forms parsed)))
+    (dolist (form (top-level-forms (parsed-source-root parsed)))
+      (let ((head (node-head-name form))
+            (forms (node-forms form)))
+        (cond ((null head))
+              ((string= head "IN-PACKAGE")
+               (setf package (package-designator-name (second forms)))
+               (push (make-instance 'outline-entry :kind "in-package" :name package :node form)
+                     entries))
+              ((definition-operator-p head)
+               (push (make-instance 'outline-entry
+                                    :kind (string-downcase head)
+                                    :name (or (definition-name-string form) "")
+                                    :node form
+                                    :docstring (form-docstring head forms)
+                                    :lambda-list (form-lambda-list head forms)
+                                    :package package)
+                     entries)))))
     (nreverse entries)))

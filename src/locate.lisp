@@ -65,26 +65,11 @@
                                  "t")))))))
 
 (defun find-definition-nodes (parsed operator name &optional specializers)
-  "Top-level forms (also inside top-level PROGN / EVAL-WHEN and #+/#- branches,
-included or not) defined by OPERATOR naming NAME."
-  (let ((matches '()))
-    (labels ((visit (form)
-               (let ((head (node-head-name form)))
-                 (cond ((eq (node-kind form) :feature-conditional)
-                        (mapc #'visit (feature-conditional-forms form)))
-                       ((null head))
-                       ((member head '("PROGN" "EVAL-WHEN" "LOCALLY") :test #'string=)
-                        (mapc #'visit (cdr (node-forms form))))
-                       ((and (string-equal head operator)
-                             (let ((n (definition-name-string form)))
-                               (and n (or (string-equal n name)
-                                          (string= n (normalize-space name)))))
-                             (or (null specializers)
-                                 (equal (method-specializers-string form)
-                                        (normalize-space specializers))))
-                        (push form matches))))))
-      (mapc #'visit (parsed-source-forms parsed)))
-    (nreverse matches)))
+  "Top-level forms defined by OPERATOR naming NAME: also inside top-level PROGN /
+EVAL-WHEN / LOCALLY, #+/#- branches (included or not) and the body of a
+wrapper such as (with-upgradability () …) (TOP-LEVEL-FORMS)."
+  (remove-if-not (lambda (form) (definition-match-p form operator name specializers))
+                 (top-level-forms (parsed-source-root parsed))))
 
 ;;; Comment blocks
 
@@ -180,38 +165,45 @@ own-line comment starts LINE."
   "Resolve LOCATOR to exactly one node. Signals LOCATOR-NOT-FOUND, or
 AMBIGUOUS-LOCATOR with a USE-VALUE restart taking one of the candidates.
 (:LINE N) on a line that a top-level comment starts gives the comment block
-starting there, like (:COMMENT N)."
-  (ecase (first locator)
-    (:path (node-at-path parsed (rest locator)))
-    (:offset (node-at-offset parsed (second locator)))
-    (:comment (destructuring-bind (line &optional last-line) (rest locator)
-                (comment-block-at parsed line last-line)))
-    (:line (destructuring-bind (line &key (column 0)) (rest locator)
-             (let ((text (parsed-source-text parsed)))
-               (unless (<= 1 line (line-count text))
-                 (error 'locator-not-found :locator locator))
-               (let* ((start (line-start-offset text line))
-                      (offset (or (position-if-not
-                                   (lambda (c) (member c '(#\Space #\Tab)))
-                                   (source-string text)
-                                   :start (+ start column)
-                                   :end (line-end-offset text line))
-                                  (+ start column)))
-                      (comment (line-comment-node parsed line :top-level-only t)))
-                 (if (and comment (<= (node-start comment) offset) (< offset (node-end comment)))
-                     (comment-block-from comment)
-                     (node-at-offset parsed offset))))))
-    ((:definition :hash)
-     (let ((candidates
-             (if (eq (first locator) :hash)
-                 (remove (second locator) (parsed-source-forms parsed)
-                         :key #'node-hash :test-not #'string=)
-                 (destructuring-bind (operator name &optional specializers) (rest locator)
-                   (find-definition-nodes parsed operator name specializers)))))
-       (cond ((null candidates) (error 'locator-not-found :locator locator))
-             ((rest candidates)
-              (restart-case (error 'ambiguous-locator :locator locator :candidates candidates)
-                (use-value (node)
-                  :report "Use one of the candidate nodes"
-                  node)))
-             (t (first candidates)))))))
+starting there, like (:COMMENT N). A string is a selector (PARSE-SELECTOR);
+(:EITHER a b) is A, or B when A finds nothing."
+  (when (stringp locator)
+    (setf locator (parse-selector locator)))
+  (flet ((one (candidates)
+           (cond ((null candidates) (error 'locator-not-found :locator locator))
+                 ((rest candidates)
+                  (restart-case (error 'ambiguous-locator :locator locator :candidates candidates)
+                    (use-value (node)
+                      :report "Use one of the candidate nodes"
+                      node)))
+                 (t (first candidates)))))
+    (ecase (first locator)
+      (:path (node-at-path parsed (rest locator)))
+      (:offset (node-at-offset parsed (second locator)))
+      (:comment (destructuring-bind (line &optional last-line) (rest locator)
+                  (comment-block-at parsed line last-line)))
+      (:line (destructuring-bind (line &key (column 0)) (rest locator)
+               (let ((text (parsed-source-text parsed)))
+                 (unless (<= 1 line (line-count text))
+                   (error 'locator-not-found :locator locator))
+                 (let* ((start (line-start-offset text line))
+                        (end (line-end-offset text line))
+                        ;; a column past the line's end means its end
+                        (from (min (+ start column) end))
+                        (offset (or (position-if-not
+                                     (lambda (c) (member c '(#\Space #\Tab)))
+                                     (source-string text)
+                                     :start from :end end)
+                                    from))
+                        (comment (line-comment-node parsed line :top-level-only t)))
+                   (if (and comment (<= (node-start comment) offset) (< offset (node-end comment)))
+                       (comment-block-from comment)
+                       (node-at-offset parsed offset))))))
+      (:select (one (select-nodes parsed locator)))
+      (:either (destructuring-bind (first second) (rest locator)
+                 (handler-case (locate parsed first)
+                   (locator-not-found () (locate parsed second)))))
+      (:hash (one (remove (second locator) (parsed-source-forms parsed)
+                          :key #'node-hash :test-not #'string=)))
+      (:definition (one (destructuring-bind (operator name &optional specializers) (rest locator)
+                          (find-definition-nodes parsed operator name specializers)))))))

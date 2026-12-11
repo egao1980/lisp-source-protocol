@@ -23,6 +23,11 @@
          (node (locate ps '(:offset 6))))
     (ok (string= (node-text node) "c"))))
 
+(deftest locate-line-column-past-the-end
+  ;; 0.3.0: a column past a short line's end was a bounding-index error
+  (let ((ps (read-source (lines "(defun f ()" "" "  1)"))))
+    (ok (eql 0 (search "(defun f" (node-text (locate ps '(:line 2 :column 2))))))))
+
 (deftest locate-by-hash
   (let* ((ps (read-source *locate-source*))
          (form (second (parsed-source-forms ps))))

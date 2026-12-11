@@ -199,4 +199,17 @@
    #:comment-block-p
    #:comment-block-at
    #:comment-blocks
-   #:squash-plans))
+   #:squash-plans
+   #:parse-selector
+   #:select-nodes
+   #:node-selector
+   #:selector-text
+   #:node-roles
+   #:top-level-forms
+   #:insertion-point
+   #:insert-at
+   #:locator-not-found-step
+   #:locator-not-found-close
+   #:bad-selector
+   #:bad-selector-reason
+   #:*role-table*))
