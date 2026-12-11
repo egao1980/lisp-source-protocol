@@ -1,5 +1,5 @@
 (defsystem "lisp-source-protocol"
-  :version "0.2.12"
+  :version "0.3.0"
   :description "Lossless Eclector CST, heuristic recovery and static analysis for Common Lisp source"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -21,6 +21,7 @@
                (:file "lint")
                (:file "indent")
                (:file "edit")
+               (:file "select")
                (:file "commit"))
   :in-order-to ((test-op (test-op "lisp-source-protocol/tests"))))
 
@@ -38,7 +39,8 @@
                (:file "indent-test")
                (:file "layout-test")
                (:file "comment-test")
-               (:file "corpus-test"))
+               (:file "corpus-test")
+               (:file "select-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
