@@ -1,5 +1,5 @@
 (defsystem "lisp-source-protocol"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "Lossless Eclector CST, heuristic recovery and static analysis for Common Lisp source"
   :author "Nikolai Matiushev"
   :license "MIT"

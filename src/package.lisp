@@ -212,4 +212,11 @@
    #:locator-not-found-close
    #:bad-selector
    #:bad-selector-reason
-   #:*role-table*))
+   #:*role-table*
+   #:read-pattern
+   #:pattern-nodes
+   #:selector-pattern
+   #:render-pattern
+   #:check-pattern
+   #:string-locator
+   #:locator-not-found-detail))
