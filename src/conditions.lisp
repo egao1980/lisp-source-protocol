@@ -46,8 +46,11 @@
 (define-condition bad-selector (locator-error)
   ((reason :initarg :reason :reader bad-selector-reason)
    (position :initarg :position :initform nil :reader bad-selector-position))
+  (:documentation "A locator string or pattern that does not parse.")
   (:report (lambda (c s)
-             (format s "Bad selector ~S~@[ at ~D~]: ~A" (locator-error-locator c)
+             (format s "Bad locator ~A~@[ at ~D~]: ~A"
+                     (let ((l (locator-error-locator c)))
+                       (if (stringp l) (prin1-to-string l) (render-pattern l)))
                      (bad-selector-position c) (bad-selector-reason c)))))
 
 (define-condition read-time-eval-refused (condition)

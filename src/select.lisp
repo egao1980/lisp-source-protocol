@@ -439,7 +439,9 @@ a slash (defun a/b) is the definition, or the selector when there is none."
                       (name (string-trim " " (if paren (subseq rest 0 paren) rest))))
                  (when (and (find-if (lambda (c) (member c '(#\Space #\Tab))) name)
                             (not (char= (char name 0) #\|)))
-                   (fail (format nil "give one locator, e.g. \"~A ~A\"" op (subseq name 0 (position #\Space name)))))
+                   (fail (format nil "give one locator, e.g. \"~A ~A\"~@[ or \"~A\"~]" op (subseq name 0 (position #\Space name))
+                                 (find-if (lambda (w) (alexandria:starts-with-subseq "path:" w))
+                                          (uiop:split-string name :separator " ")))))
                  (if paren
                      (list :definition op name (subseq rest paren))
                      (list :definition op rest)))))
