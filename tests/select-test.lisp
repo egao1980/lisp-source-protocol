@@ -78,7 +78,8 @@
      ("(:in \"defmethod area (circle)\" (:nth 2 (r ___)))" "(r c)")
      ("(:in \"path:8\" (:target (y ___)))" "(y :initarg :y)")
      ("(:near 15 (print ___))" "(print e)")
-     ("(:near 8 (:in \"defun foo\" (setf a _)))" "(setf a y)"))
+     ("(:near 8 (:in \"defun foo\" (setf a _)))" "(setf a y)")
+     ("(:in (defun foo ___) (:in (let ___) (setf a y)))" "(setf a y)"))
   (let ((ps (read-source *select-source*)))
     (if expected
         (ok (eql 0 (search expected (node-text (locate ps locator)))) locator)
@@ -273,6 +274,7 @@
      ("(:in \"defun foo\" (sett ___))" "close: (setf a x), (setf a y)")
      ("(:in (defun foo ___) (let (zz) ___))" "matched `(let (` but not `zz` next")
      ("(:in (defun foo ___) (:in (flet ___) (sett ___)))" "No form matches")
+     ("(:in (defun bar ___) (:in (let ___) (print ___)))" "its context (let ___) finds nothing")
      ("(:in (defun upgrade-asdf ___) (:decls))" "No form matches")
      ("(:nth 1 (:in (defun foo ___) (sett ___)))" "close: (setf a x), (setf a y)")
      ("(:in (defun foo ___) (:nth 1 (sett ___)))" "close: (setf a x), (setf a y)")

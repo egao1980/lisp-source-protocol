@@ -832,32 +832,45 @@ forms whose head is like P's."
   "NODES nearest LINE first; a tie keeps file order (the enclosing form first)."
   (stable-sort (copy-list nodes) #'< :key (lambda (n) (abs (- (node-line n) line)))))
 
-(defun context-node (parsed c whole)
-  "The one node context C finds: a string locator, a locator list or a pattern."
-  (handler-case (locate parsed (if (or (stringp c) (and (consp c) (find (first c) +locator-kinds+)))
-                                   c
-                                   (list :pattern c)))
+(defun context-node (parsed c whole &optional scope)
+  "The one node context C finds: a string locator, a locator list or a
+pattern. A pattern C is searched below SCOPE (the enclosing (:in …) context's
+node) when there is one, else in the whole file."
+  (handler-case
+      (if (or (null scope) (stringp c) (and (consp c) (find (first c) +locator-kinds+)))
+          (locate parsed (if (or (stringp c) (and (consp c) (find (first c) +locator-kinds+)))
+                             c
+                             (list :pattern c)))
+          (let ((nodes (search-pattern parsed c scope (list :pattern c))))
+            (cond ((null nodes)
+                   (multiple-value-bind (close detail) (pattern-partials scope c)
+                     (error 'locator-not-found :locator (list :pattern c) :close close :detail detail)))
+                  ((rest nodes)
+                   (restart-case (error 'ambiguous-locator :locator (list :pattern c) :candidates nodes)
+                     (use-value (node)
+                       :report "Use one of the candidate nodes"
+                       node)))
+                  (t (first nodes)))))
     (locator-not-found (e)
       (error 'locator-not-found :locator whole :close (locator-not-found-close e)
                                 :detail (format nil "its context ~A finds nothing~@[: ~A~]"
                                                 (if (stringp c) (prin1-to-string c) (render-pattern c))
                                                 (locator-not-found-detail e))))))
 
-(defun pattern-scope (parsed p whole)
+(defun pattern-scope (parsed p whole &optional scope)
   "The node P's matches are searched below: the innermost (:in C …)
-context's node, else the file root."
-  (let ((root (parsed-source-root parsed)))
-    (case (pattern-op p)
-      (:in (let ((inner (pattern-scope parsed (third p) whole)))
-             (if (eq inner root) (context-node parsed (second p) whole) inner)))
-      ((:nth :near) (pattern-scope parsed (third p) whole))
-      (t root))))
+context's node, each context found inside the one around it; else SCOPE or
+the file root."
+  (case (pattern-op p)
+    (:in (pattern-scope parsed (third p) whole (context-node parsed (second p) whole scope)))
+    ((:nth :near) (pattern-scope parsed (third p) whole scope))
+    (t (or scope (parsed-source-root parsed)))))
 
 (defun search-pattern (parsed p scope whole)
   "→ (values nodes ordered): P's matches below SCOPE (NIL: the whole file);
 ORDERED when (:near …) sorted them by distance."
   (case (pattern-op p)
-    (:in (search-pattern parsed (third p) (context-node parsed (second p) whole) whole))
+    (:in (search-pattern parsed (third p) (context-node parsed (second p) whole scope) whole))
     (:near (values (sort-by-distance (search-pattern parsed (third p) scope whole) (second p)) t))
     (:nth (let* ((nodes (search-pattern parsed (third p) scope whole))
                  (picked (pick-index nodes (second p))))
