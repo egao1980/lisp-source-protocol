@@ -117,7 +117,7 @@
     (ok (signals (locate ps "(foo _) [2]") 'bad-selector) "nothing after the form")
     (ok (signals (locate ps "(foo _) ~L4") 'bad-selector))
     (ok (signals (locate ps "(foo _") 'bad-selector))
-    (ok (signals (locate ps "(:frob _)") 'bad-selector) "unknown operator")
+    (ok (signals (locate ps "(:nth 1)") 'bad-selector) "operator shape")
     (ok (signals (locate ps "(foo (:in \"x\" _))") 'bad-selector) "(:in …) wraps the whole pattern")
     (ok (signals (parse-selector "defun foo/let[2]") 'bad-selector) "no [n] in selectors")
     (ok (signals (parse-selector "defun foo/let~L4") 'bad-selector) "no ~L in selectors"))
@@ -151,6 +151,70 @@
       (ok (string= (node-text (locate shifted "(:near 5 (log ___))")) "(log 2)"))))
   (let ((ps (read-source "(a (b))")))
     (ok (string= (node-text (locate ps "(:near 1 (_ ___))")) "(a (b))") "same line: the enclosing form")))
+
+(defparameter *asd-source*
+  (lines "(defsystem \"x\""
+         "  :components ((:file \"a\") (:file \"select\")"
+         "               (:module \"m\" :components ((:file \"b\"))))"
+         "  :depends-on ((:version \"y\" \">= 1\") (:feature :sbcl (:require :sb-posix)))"
+         "  :doc (:body 1))"))
+
+(deftest-parametrize keyword-headed-lists-are-data
+    ((pattern found)
+     ("(:file \"select\")" '("(:file \"select\")"))
+     ("(:file _)" '("(:file \"a\")" "(:file \"select\")" "(:file \"b\")"))
+     ("(:version \"y\" \">= 1\")" '("(:version \"y\" \">= 1\")"))
+     ("(:version _ (:quote \">= 1\"))" '("(:version \"y\" \">= 1\")"))
+     ("(:feature :sbcl (:require _))" '("(:feature :sbcl (:require :sb-posix))"))
+     ("(:module _ ___ :components ((:target (:file _))))" '("(:file \"b\")"))
+     ("((:quote :body) ___)" '("(:body 1)"))
+     ("(:nth 2 (:file _))" '("(:file \"select\")"))
+     ("(:frob _)" '()))
+  (let ((ps (read-source *asd-source*)))
+    (if found
+        (ok (equal (mapcar #'node-text (pattern-nodes ps pattern)) found) pattern)
+        (ok (signals (pattern-nodes ps pattern) 'locator-not-found) "data, not an unknown operator"))))
+
+(deftest operator-errors-name-the-quoted-head
+  (let ((ps (read-source *asd-source*)))
+    (dolist (pattern '("(:nth 1)" "(:target 1 2)" "(:key 1 _)"))
+      (let ((text (handler-case (progn (locate ps pattern) nil)
+                    (bad-selector (c) (princ-to-string c)))))
+        (ok (and text (search "((:quote :" text)) pattern)))))
+
+(deftest-parametrize keyword-typo-hints
+    ((pattern hint)
+     ("(:targt (:file _))" "did you mean (:target …)?")
+     ("(:file _ (:tagret _))" "did you mean (:target …)?")
+     ("(:fil \"zz\")" nil))
+  (let ((text (handler-case (progn (locate (read-source *asd-source*) pattern) "found")
+                (locator-not-found (c) (princ-to-string c)))))
+    (if hint
+        (ok (search hint text) pattern)
+        (ok (and (not (search "did you mean" text)) (search "no `(:fil …)`" text)) pattern))))
+
+(deftest-parametrize keyword-headed-suggestions-round-trip
+    ((locator printed)
+     ("(:file \"select\")" "(:file \"select\")")
+     ("(defsystem _ :components ((:target _) ___) ___)" "(:file \"a\")")
+     ("((:quote :body) ___)" "((:quote :body) ___)")
+     ("(:feature ___)" "(:feature ___)")
+     ("(:module ___)" "(:module ___)"))
+  (let* ((ps (read-source *asd-source*))
+         (node (locate ps locator))
+         (text (node-selector node)))
+    (ok (equal text printed) locator)
+    (ok (eq (locate ps text) node) "the printed pattern finds the node again")))
+
+(deftest keyword-headed-nth-suggestion
+  (let* ((ps (read-source (lines "(a (:file x) (:file x) (b (:file x)))")))
+         (node (second (pattern-nodes ps "(:file x)")))
+         (patterns (mapcar #'lisp-source-protocol::render-pattern (lisp-source-protocol::node-patterns node))))
+    (ok (equal patterns '("(:file x)" "(:file ___)" "_")) "keyword heads keep their colon")
+    (dolist (p patterns)
+      (unless (string= p "_")
+        (ok (eq (locate ps (format nil "(:nth 2 ~A)" p)) node) p)))
+    (ok (eq (locate ps (node-selector node)) node) (node-selector node))))
 
 (defun insert-text (source locator where code)
   (let ((ps (read-source source)))
