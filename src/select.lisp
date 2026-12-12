@@ -5,6 +5,10 @@
 ;;; A pattern is an S-expression with holes, the main locator:
 ;;;   (defun foo _ ___ (:target (let ___)))   _ one form, __ one or more, ___ any
 ;;;   (:in "defun foo" (:nth 2 (setf x _)))   context (:in C P) (:near LINE P), pick (:nth N P)
+;;; A list headed by a keyword that is no operator is data: (:file "x"),
+;;; (:feature :sbcl (:require _)). A keyword head an operator also names is
+;;; quoted: ((:quote :body) ___) matches (:body 1 2). So is a locator kind
+;;; (:path :line :either …) heading the C of (:in C P), else C is that locator.
 ;;; A string selector is the short form, steps joined by / and //:
 ;;;   (:select step …)        step = (axis test &key text)
 ;;;   axis   :child | :descendant
@@ -321,52 +325,68 @@ more), else NIL."
 (defun check-pattern (p &optional (source p))
   "P, when it is a well-formed pattern: at most one (:target …), and (:in …)
 only around the whole pattern or inside another (:in …) / (:near …) /
-(:nth …) there. BAD-SELECTOR otherwise."
+(:nth …) there. A list headed by any other keyword is data. BAD-SELECTOR
+otherwise; an operator's shape error names ((:quote :op) …), the literal head."
   (let ((targets 0))
     (labels ((fail (why) (error 'bad-selector :locator source :reason why))
+             (bad (op why)
+               (fail (format nil "~A; ((:quote ~A) …) matches a list headed by ~:*~A"
+                             why (render-pattern op))))
              (arity (p n)
                (unless (= (length p) (1+ n))
-                 (fail (format nil "(~A …) takes ~D argument~:P" (render-pattern (first p)) n))))
+                 (bad (first p) (format nil "(~A …) takes ~D argument~:P" (render-pattern (first p)) n))))
              (walk (p &optional outer)
                (when (consp p)
                  (unless (null (cdr (last p)))
                    (fail (format nil "~A is a dotted list" (render-pattern p))))
                  (let ((op (pattern-op p)))
-                   (cond ((and (pattern-keyword-p (first p)) (null op))
-                          (fail (format nil "unknown operator ~A; (:quote …) matches a literal list"
-                                        (render-pattern (first p)))))
-                         ((null op) (mapc #'walk p))
-                         (t
-                          (ecase op
-                            (:target (incf targets) (arity p 1) (walk (second p)))
-                            ((:deep :child :top :quote) (arity p 1)
-                             (unless (eq op :quote) (walk (second p))))
-                            (:in (arity p 2)
-                                 (unless outer
-                                   (fail "(:in C P) wraps the whole pattern"))
-                                 (let ((c (second p)))
-                                   (unless (or (stringp c) (and (consp c) (find (first c) +locator-kinds+)))
-                                     (walk c t)))
-                                 (walk (third p) t))
-                            (:key (arity p 2)
-                                  (unless (pattern-keyword-p (second p))
-                                    (fail "(:key :name P) needs a keyword"))
-                                  (walk (third p)))
-                            ((:nth :near) (arity p 2)
-                             (unless (and (integerp (second p)) (/= 0 (second p)))
-                               (fail (format nil "(~A N P) needs a non-zero integer N" (render-pattern op))))
-                             (walk (third p) outer))
-                            ((:or :and)
-                             (unless (rest p) (fail (format nil "(~A …) needs a pattern" (render-pattern op))))
-                             (mapc #'walk (rest p)))
-                            (:def (unless (<= 3 (length p) 4)
-                                    (fail "(:def operator name [specializers])")))
-                            (:text (unless (and (= (length p) 2) (stringp (second p)))
-                                     (fail "(:text \"…\")")))
-                            ((:body :args :doc :decls) (mapc #'walk (rest p))))))))))
+                   (if (null op)
+                       (mapc #'walk p)
+                       (ecase op
+                         (:target (incf targets) (arity p 1) (walk (second p)))
+                         ((:deep :child :top :quote) (arity p 1)
+                          (unless (eq op :quote) (walk (second p))))
+                         (:in (arity p 2)
+                              (unless outer
+                                (bad op "(:in C P) wraps the whole pattern"))
+                              (let ((c (second p)))
+                                (unless (or (stringp c) (and (consp c) (find (first c) +locator-kinds+)))
+                                  (walk c t)))
+                              (walk (third p) t))
+                         (:key (arity p 2)
+                               (unless (pattern-keyword-p (second p))
+                                 (bad op "(:key :name P) needs a keyword"))
+                               (walk (third p)))
+                         ((:nth :near) (arity p 2)
+                          (unless (and (integerp (second p)) (/= 0 (second p)))
+                            (bad op (format nil "(~A N P) needs a non-zero integer N" (render-pattern op))))
+                          (walk (third p) outer))
+                         ((:or :and)
+                          (unless (rest p) (bad op (format nil "(~A …) needs a pattern" (render-pattern op))))
+                          (mapc #'walk (rest p)))
+                         (:def (unless (<= 3 (length p) 4)
+                                 (bad op "(:def operator name [specializers])")))
+                         (:text (unless (and (= (length p) 2) (stringp (second p)))
+                                  (bad op "(:text \"…\")")))
+                         ((:body :args :doc :decls) (mapc #'walk (rest p)))))))))
       (walk p t)
       (when (> targets 1) (fail "more than one (:target …)"))
       p)))
+
+(defun operator-typo (p)
+  "The operator a keyword head in P is one edit from (two for names past
+three letters), as a hint string (\"did you mean (:target …)?\"), or NIL."
+  (labels ((near-p (name op)
+             (<= 1 (edit-distance name (symbol-name op)) (if (> (length name) 3) 2 1)))
+           (walk (p)
+             (when (and (consp p) (not (eq (pattern-op p) :quote)))
+               (let ((h (first p)))
+                 (or (and (pattern-keyword-p h) (not (pattern-op p))
+                          (let ((op (find-if (lambda (op) (near-p (symbol-name h) op))
+                                             +pattern-operators+)))
+                            (and op (format nil "did you mean (~A …)?" (render-pattern op)))))
+                     (some #'walk (pattern-elements p)))))))
+    (walk p)))
 
 (defun pattern-has-target-p (p)
   (and (consp p)
@@ -708,7 +728,7 @@ looks into a bindings or slot list."
           ((eq op :and) (some #'pattern-key (rest p)))
           ((or op (pattern-hole p) (null p)) nil)
           ((consp p) (let ((h (first p)))
-                       (and h (symbolp h) (not (pattern-hole h)) (not (pattern-keyword-p h))
+                       (and h (symbolp h) (not (pattern-hole h))
                             (cons :head (string-upcase (symbol-name h))))))
           ((symbolp p) (cons :symbol (string-upcase (symbol-name p))))
           ((stringp p) (cons :string p))
@@ -774,6 +794,13 @@ matches try."
     (:in (pattern-core (third p)))
     (t p)))
 
+(defun pattern-head-text (p)
+  "The head of the list P's PATTERN-KEY comes from, as text (:file keeps its colon)."
+  (let ((op (pattern-op p)))
+    (cond ((find op '(:nth :near :target)) (pattern-head-text (car (last p))))
+          ((eq op :and) (some (lambda (x) (and (pattern-key x) (pattern-head-text x))) (rest p)))
+          ((and (null op) (consp p)) (render-pattern (first p))))))
+
 (defun pattern-partials (root p &key (limit 5))
   "→ (values nodes detail): the forms below ROOT that P got furthest into,
 best first, and what the best one matched before it failed. With none, the
@@ -799,7 +826,7 @@ forms whose head is like P's."
                                                      (similar-name-p (cdr key) h))))
                                             (step-descendants root)))))
           (values (subseq similar 0 (min limit (length similar)))
-                  (and similar (format nil "no `(~(~A~) …)`" (cdr key))))))))
+                  (and similar (format nil "no `(~A …)`" (pattern-head-text core))))))))
 
 (defun sort-by-distance (nodes line)
   "NODES nearest LINE first; a tie keeps file order (the enclosing form first)."
@@ -854,14 +881,18 @@ reaches in PARSED, in file order (one node under (:near …)). Context
 selectors say where P is searched, inside out: (:in C P) below the one node C
 finds, (:near LINE P) ordered by distance from LINE; with none, the whole
 file. (:nth N P) then picks one. Signals LOCATOR-NOT-FOUND naming a context
-that found nothing, or with the deepest partial match of P and the forms that
-came closest."
+that found nothing, or with the deepest partial match of P, the forms that
+came closest, and a hint for a keyword head one typo from an operator."
   (let* ((p (check-pattern (pattern-of pattern)))
          (whole (list :pattern p)))
     (multiple-value-bind (nodes ordered) (search-pattern parsed p nil whole)
       (cond ((null nodes)
              (multiple-value-bind (close detail) (pattern-partials (pattern-scope parsed p whole) p)
-               (error 'locator-not-found :locator whole :close close :detail detail)))
+               (let ((hint (operator-typo p)))
+                 (error 'locator-not-found :locator whole :close close
+                                           :detail (if (and detail hint)
+                                                       (format nil "~A; ~A" detail hint)
+                                                       (or detail hint))))))
             (ordered (list (first nodes)))
             (t nodes)))))
 
@@ -1243,8 +1274,10 @@ or a // jump from an ancestor. NIL when there is none."
 ;;; Printing a node: its shortest pattern
 
 (defun literal-safe-p (p)
-  "P reads back as the same pattern: no holes, operators or odd symbols."
-  (cond ((consp p) (and (not (pattern-keyword-p (first p))) (every #'literal-safe-p p)))
+  "P reads back as the same pattern: no holes, operators, locator-kind heads
+or odd symbols."
+  (cond ((consp p) (and (not (pattern-op p)) (not (find (first p) +locator-kinds+))
+                        (every #'literal-safe-p p)))
         ((null p) t)
         ((symbolp p)
          (let ((name (symbol-name p)))
@@ -1253,6 +1286,19 @@ or a // jump from an ancestor. NIL when there is none."
                 (token-safe-p name '(#\( #\) #\" #\' #\` #\, #\; #\# #\Space #\Tab #\Newline #\Return)))))
         ((stringp p) (not (find #\Newline p)))
         (t (or (numberp p) (characterp p)))))
+
+(defun head-pattern (node)
+  "NODE's head as pattern data for printed patterns: a symbol, a keyword
+(:file), ((:quote :body) …) for a keyword an operator or a locator kind (an
+(:in (:path …) P) context) also names; NIL when it would not read back."
+  (let ((head (step-head-name node))
+        (first-form (and (list-node-p node) (first (flatten-conditionals (node-forms node))))))
+    (cond ((null head) nil)
+          ((and first-form (keyword-node-p first-form))
+           (let ((k (pattern-keyword head)))
+             (and (literal-safe-p (make-symbol head))
+                  (if (or (find k +pattern-operators+) (find k +locator-kinds+)) (list :quote k) k))))
+          ((literal-safe-p (make-symbol head)) (make-symbol head)))))
 
 (defun literal-pattern (node &optional (limit 40))
   "NODE's own text as pattern data, when short and plain."
@@ -1263,10 +1309,10 @@ or a // jump from an ancestor. NIL when there is none."
 (defun node-patterns (node)
   "Patterns that may pick NODE out: (op name ___) and (op name args ___) for
 a definition, else its text as data when short and plain, and (head ___); _."
-  (let* ((head (step-head-name node))
-         (head-symbol (and head (literal-safe-p (make-symbol head)) (make-symbol head)))
+  (let* ((head-symbol (head-pattern node))
          (forms (flatten-conditionals (node-forms node)))
-         (name (and head-symbol (named-definition-name node) (literal-pattern (second forms))))
+         (name (and head-symbol (symbolp head-symbol) (not (pattern-keyword-p head-symbol))
+                    (named-definition-name node) (literal-pattern (second forms))))
          (out '()))
     (cond (name
            (push (list head-symbol name (make-symbol "___")) out)
@@ -1301,9 +1347,9 @@ is not such a list."
     (when (and parent (eq (node-kind parent) :list))
       (let* ((siblings (flatten-conditionals (node-forms parent)))
              (k (position node siblings))
-             (head (step-head-name parent))
-             (head-symbol (and head (literal-safe-p (make-symbol head)) (make-symbol head)))
-             (name (and head-symbol (named-definition-name parent) (literal-pattern (second siblings)))))
+             (head-symbol (head-pattern parent))
+             (name (and head-symbol (symbolp head-symbol) (not (pattern-keyword-p head-symbol))
+                        (named-definition-name parent) (literal-pattern (second siblings)))))
         (when (and k (plusp k) head-symbol)
           (append (loop for i below k
                         collect (cond ((zerop i) head-symbol)
