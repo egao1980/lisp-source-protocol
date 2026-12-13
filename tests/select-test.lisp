@@ -306,6 +306,17 @@
   (let ((ps (read-source (lines "#+sbcl (defun impl () 1)" "#-sbcl (defun impl () 2)"))))
     (ok (equal (node-selector (locate ps '(:path 1 1))) "(:nth -1 (defun impl ___))"))))
 
+(deftest printed-pattern-of-a-feature-expression
+  "lisp-source-protocol#40: a #+/#- feature expression and its parts get a
+selector (or NIL) without an error, and a printed one reads back."
+  (let ((ps (read-source (lines "(a)" "" "#-(or cmucl dotcl) (b)" "" "(defun g ()" "  #+sbcl (list 1)" "  2)"))))
+    (dolist (path '((1 0) (1 0 1) (2 3 0)))
+      (let* ((node (node-at-path ps path))
+             (printed (handler-case (node-selector node) (error (e) e))))
+        (ok (not (typep printed 'error)) (format nil "~S: ~A" path printed))
+        (when (stringp printed)
+          (ok (eq (locate ps printed) node) (format nil "~S: ~A" path printed)))))))
+
 (deftest printed-patterns-round-trip-over-the-corpus
   (let ((checked 0) (failed '()))
     (dolist (f (corpus-files))
