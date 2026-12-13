@@ -491,6 +491,51 @@ a slash (defun a/b) is the definition, or the selector when there is none."
                (if old (list :either old (parse-selector s)) (parse-selector s))))
             (t (definition))))))
 
+(defun locator-list (locator)
+  "LOCATOR, a list headed by one of +LOCATOR-KINDS+, checked and in the form
+LOCATE resolves. Read as pattern data its symbols are uninterned: a
+(:definition …) part that is not a string is its pattern text, a
+(:select \"…\") string is parsed (PARSE-SELECTOR). BAD-SELECTOR when the list
+has the wrong shape."
+  (let ((args (rest locator)))
+    (labels ((fail (why) (error 'bad-selector :locator locator :reason why))
+             (count-in (min max example)
+               (unless (and (null (cdr (last args))) (<= min (length args) max))
+                 (fail (format nil "write it as ~A" example))))
+             (index-p (x) (typep x '(integer 0)))
+             (indexes (example)
+               (unless (every #'index-p args)
+                 (fail (format nil "write it as ~A, with non-negative integers" example))))
+             (text (x) (if (stringp x) x (pattern-string x))))
+      (count-in 0 most-positive-fixnum "(kind …)")
+      (ecase (first locator)
+        (:path (indexes "(:path 0 2 1)") locator)
+        (:offset (count-in 1 1 "(:offset 120)") (indexes "(:offset 120)") locator)
+        (:comment (count-in 1 2 "(:comment 12) or (:comment 12 14)")
+                  (indexes "(:comment 12) or (:comment 12 14)") locator)
+        (:line (unless (or (and (= (length args) 1) (index-p (first args)))
+                           (and (= (length args) 3) (index-p (first args))
+                                (eq (second args) :column) (index-p (third args))))
+                 (fail "write it as (:line 12) or (:line 12 :column 4)"))
+               locator)
+        (:hash (count-in 1 1 "(:hash \"…\")") (list :hash (text (first args))))
+        (:definition (count-in 2 3 "(:definition defun name) or (:definition defmethod name (specializers))")
+                     (cons :definition (mapcar #'text args)))
+        (:select (cond ((and (= (length args) 1) (stringp (first args)))
+                        (parse-selector (first args)))
+                       ((every #'consp args) locator)
+                       (t (fail "write it as (:select \"defun foo/let\")"))))
+        (:pattern (count-in 1 1 "(:pattern P)") locator)
+        (:either (count-in 2 2 "(:either locator locator)")
+                 (list :either (locator-form (first args)) (locator-form (second args))))))))
+
+(defun locator-form (locator)
+  "LOCATOR as LOCATE resolves it: a string through STRING-LOCATOR, a list
+headed by a locator kind through LOCATOR-LIST, any other form a pattern."
+  (cond ((stringp locator) (string-locator locator))
+        ((and (consp locator) (find (first locator) +locator-kinds+)) (locator-list locator))
+        (t (list :pattern locator))))
+
 ;;; Matching a pattern
 
 (defvar *role-context* nil
@@ -1487,7 +1532,7 @@ when there are none; @args and a defclass @body are the list itself. Any
 other target must be a list: first goes right after its head (before the
 second element), last after its last element."
   (check-type where (member :first :last))
-  (let* ((locator (if (stringp locator) (string-locator locator) locator))
+  (let* ((locator (locator-form locator))
          (steps (and (eq (first locator) :select) (rest locator)))
          (final (car (last steps))))
     (multiple-value-bind (context role)
