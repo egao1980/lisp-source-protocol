@@ -361,6 +361,110 @@ selector (or NIL) without an error, and a printed one reads back."
     (ok (eq (locate ps '(:line 3)) (locate ps "line:3")))
     (ok (eq (locate ps '(:either (:definition "defun" "nope") (:path 2))) (locate ps '(:path 2))))))
 
+;;; #39: locator lists inside a pattern's context (read as pattern data)
+
+(defparameter *locator-contexts*
+  '("(:definition defun foo)"
+    "(:definition \"defun\" \"foo\")"
+    "(:definition defun |foo|)"
+    "(:select \"defun foo\")"
+    "(:either (:definition defun nope) (:definition defun foo))"
+    "(:either (:select \"defun nope\") (:select \"defun foo\"))"
+    "(:pattern (defun foo ___))"
+    "(:path 2)"
+    "(:line 3)")
+  "Context locator lists that all find (defun foo …) in *SELECT-SOURCE*.")
+
+(defparameter *context-shapes*
+  '(("(:in ~A (setf a y))" "(setf a y)")
+    ("(:in ~A (:nth 1 (setf ___)))" "(setf a x)")
+    ("(:in ~A (:nth -1 (setf ___)))" "(setf a y)")
+    ("(:nth 1 (:in ~A (setf ___)))" "(setf a x)")
+    ("(:near 8 (:in ~A (setf a _)))" "(setf a y)")
+    ("(:in ~A (:in (let ___) (setf a y)))" "(setf a y)")
+    ("(:in (defun foo ___) (:in ~A (setf a y)))" "(setf a y)")
+    ("(:in ~A (:in ~:*~A (setf a y)))" "(setf a y)")
+    ("(:in ~A (:deep (h a)))" "(h a)")
+    ("(:in ~A (flet ___))" "(flet ")
+    ("(:in ~A (:target (let ___)))" "(let ")
+    ("(:in ~A (let (:target (:args)) ___))" "((x 1) (y 2))")
+    ("(:in ~A (flet ((h (:target (:args)) ___)) ___))" "(q)")
+    ("(:in ~A (setf ___))" :ambiguous)
+    ("(:in ~A (sett ___))" :not-found))
+  "(format nil SHAPE context) and what it finds.")
+
+(defun locate-outcome (ps locator)
+  "NODE-TEXT of what LOCATOR finds, or :NOT-FOUND / :AMBIGUOUS / :BAD."
+  (handler-case (node-text (locate ps locator))
+    (ambiguous-locator () :ambiguous)
+    (locator-not-found () :not-found)
+    (bad-selector () :bad)))
+
+(deftest locator-lists-as-contexts
+  (let ((ps (read-source *select-source*)))
+    (dolist (context *locator-contexts*)
+      (loop for (shape expected) in *context-shapes*
+            for locator = (format nil shape context)
+            for outcome = (locate-outcome ps locator)
+            do (ok (if (stringp expected)
+                       (and (stringp outcome) (eql 0 (search expected outcome)))
+                       (eq outcome expected))
+                   (format nil "~A → ~S" locator outcome))))))
+
+(deftest-parametrize locator-list-contexts-in-a-string-selector-file
+    ((locator expected)
+     ("(:in (:definition defmethod area (circle)) (:nth 2 (r ___)))" "(r c)")
+     ("(:in (:definition \"defmethod\" \"area\" \"(circle)\") (:nth 2 (r ___)))" "(r c)")
+     ("(:in (:definition defmethod area) (r ___))" :ambiguous)
+     ("(:in (:select \"defun foo/let\") (:nth 2 (setf ___)))" "(setf a y)")
+     ("(:in (:select \"defclass point\") (:target (y ___)))" "(y :initarg :y)")
+     ("(:in (:definition defun nope) (setf a y))" :not-found)
+     ("(:in (:select \"defun nope\") (setf a y))" :not-found))
+  (ok (equal (locate-outcome (read-source *select-source*) locator) expected) locator))
+
+(deftest-parametrize malformed-locator-lists-are-bad-selectors
+    ((context)
+     ("(:definition)")
+     ("(:definition defun)")
+     ("(:definition defun foo (x) extra)")
+     ("(:select 3)")
+     ("(:select \"defun foo\" \"let\")")
+     ("(:select \"defun foo[\")")
+     ("(:line)")
+     ("(:line x)")
+     ("(:line 3 :col 2)")
+     ("(:offset)")
+     ("(:offset x)")
+     ("(:comment a)")
+     ("(:comment 1 2 3)")
+     ("(:path x)")
+     ("(:path -1)")
+     ("(:hash)")
+     ("(:either (:path 0))")
+     ("(:either (:definition) (:path 2))")
+     ("(:pattern)"))
+  (let ((ps (read-source *select-source*)))
+    (dolist (shape '("(:in ~A (setf a y))" "(:nth 1 (:in ~A (setf ___)))"
+                     "(:in (defun foo ___) (:in ~A (setf a y)))"))
+      (let ((locator (format nil shape context)))
+        (ok (eq (locate-outcome ps locator) :bad) locator)))))
+
+(deftest-parametrize locator-lists-given-to-locate
+    ((locator expected)
+     ('(:definition defun foo) "(defun foo ")
+     ('(:definition defmethod area (circle)) "(defmethod area ((c circle))")
+     ('(:definition defun nope) :not-found)
+     ('(:select "defun foo/let") "(let ")
+     ('(:either (:definition defun nope) (:select "defun foo")) "(defun foo ")
+     ('(:definition) :bad)
+     ('(:select 3) :bad)
+     ('(:line nil) :bad))
+  (let ((outcome (locate-outcome (read-source *select-source*) locator)))
+    (ok (if (stringp expected)
+            (and (stringp outcome) (eql 0 (search expected outcome)))
+            (eq outcome expected))
+        (format nil "~S → ~S" locator outcome))))
+
 (deftest outline-descends-into-wrappers
   (let ((names (mapcar #'outline-entry-name (outline (read-source *select-source*)))))
     (ok (member "UPGRADE-ASDF" names :test #'equal))

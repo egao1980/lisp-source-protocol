@@ -175,9 +175,7 @@ by one of +LOCATOR-KINDS+ is that locator; a string is STRING-LOCATOR's.
 (:LINE N) on a line that a top-level comment starts gives the comment block
 starting there, like (:COMMENT N). (:EITHER a b) is A, or B when A finds
 nothing."
-  (setf locator (cond ((stringp locator) (string-locator locator))
-                      ((and (consp locator) (find (first locator) +locator-kinds+)) locator)
-                      (t (list :pattern locator))))
+  (setf locator (locator-form locator))
   (flet ((one (candidates)
            (cond ((null candidates) (error 'locator-not-found :locator locator))
                  ((rest candidates)
