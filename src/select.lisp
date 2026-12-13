@@ -1344,7 +1344,7 @@ NODE; NIL when NODE is not among them. Score: the length, plus 8 for a pick
 and 4 per step from an end, plus EXTRA."
   (let ((k (position node matches))
         (n (length matches)))
-    (cond ((null k) nil)
+    (cond ((null k) (values nil nil))
           ((= n 1) (values text (+ (length text) extra)))
           (t (let* ((index (if (and (= k (1- n)) (> k 0)) -1 (1+ k)))
                     (out (format nil "(:nth ~D ~A)" index text)))

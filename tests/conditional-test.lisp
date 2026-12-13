@@ -188,6 +188,29 @@ missing ) does not take the conditional's prefix away from its branch."
     (ok (equal (apply #'edit-with-features features source path op args) expected)
         (format nil "features ~S" features))))
 
+(deftest-parametrize edits-on-feature-expressions
+    ((source path op args expected)
+     ;; lisp-source-protocol#40: the feature expression itself and its parts
+     ((lines "(a)" "" "#-(or cmucl dotcl) (b)") '(1 0) #'replace-node '("(or cmucl dotcl abcl)")
+      (lines "(a)" "" "#-(or cmucl dotcl abcl) (b)"))
+     ((lines "(a)" "" "#-(or cmucl dotcl) (b)") '(1 0 1) #'replace-node '("abcl")
+      (lines "(a)" "" "#-(or abcl dotcl) (b)"))
+     ("#+sbcl (defun f () 1)" '(0 0) #'replace-node '(":ccl")
+      "#+:ccl (defun f () 1)")
+     ((lines "(defun g ()" "  #+sbcl (list 1)" "  2)") '(0 3 0) #'replace-node '("(or sbcl ecl)")
+      (lines "(defun g ()" "  #+(or sbcl ecl) (list 1)" "  2)")))
+  (dolist (features *feature-sets*)
+    (ok (equal (apply #'edit-with-features features source path op args) expected)
+        (format nil "features ~S" features))))
+
+(deftest structural-edits-on-a-feature-expression-are-refused
+  "Insert next to or delete a feature expression: a clear condition."
+  (let* ((ps (read-source (lines "(a)" "" "#-(or cmucl dotcl) (b)")))
+         (node (node-at-path ps '(1 0))))
+    (ok (signals (delete-node ps node) 'edit-not-applicable))
+    (ok (signals (insert-after ps node "abcl") 'edit-not-applicable))
+    (ok (signals (insert-before ps node "abcl") 'edit-not-applicable))))
+
 (deftest move-carries-the-branch
   (dolist (features *feature-sets*)
     (let* ((*source-features* features)
