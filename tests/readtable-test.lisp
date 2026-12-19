@@ -195,3 +195,114 @@
       (ok (equal text (lines "(f #?/a)b/ c)" "" "(h)"))))
     (ok (signals (insert-after ps (locate ps "(g)") "(i #?\"x)") 'edit-error)
         "one more unterminated region is refused")))
+
+;;; lisp-mcp#137 neighbours: regions at any depth and in every awkward place
+;;; read in bounded work. (The #137 crash itself was lisp-mcp reading a whole
+;;; home directory; these pin the reader side.)
+
+(defparameter *issue-137-source*
+  (lines "(in-package :cl-user)"
+         ""
+         "(defun plain (x) (1+ x))"
+         ""
+         "(defvar *m* #w(module (func $f (result i32) (i32.const 0x1))))"
+         ""
+         "(defun after (y) (* 2 y))"
+         ""))
+
+(deftest issue-137-file-reads-clean
+  (let ((ps (read-source *issue-137-source*)))
+    (ok (parsed-source-clean-p ps))
+    (ok (= 4 (length (parsed-source-forms ps))))
+    (ok (equal (opaque-texts ps) '("#w(module (func $f (result i32) (i32.const 0x1)))")))
+    (ok (null (first-uncovered ps)) "lossless")))
+
+(defun nested-region (depth &optional (region "#w(a (b c))"))
+  "REGION as the last element of DEPTH nested lists."
+  (with-output-to-string (s)
+    (dotimes (i depth) (format s "(f~D x " i))
+    (write-string region s)
+    (dotimes (i depth) (write-char #\) s))))
+
+(deftest region-at-any-depth
+  (loop for depth from 0 to 40
+        for ps = (read-source (nested-region depth))
+        do (ok (and (parsed-source-clean-p ps)
+                    (= 1 (length (parsed-source-forms ps)))
+                    (equal (opaque-texts ps) '("#w(a (b c))"))
+                    (null (first-uncovered ps)))
+               (format nil "depth ~D" depth))))
+
+(deftest-parametrize regions-in-awkward-places
+    ((source regions)
+     ("(f #w(a))" '("#w(a)"))
+     ("(f #w(a)#w(b))" '("#w(a)" "#w(b)"))
+     ("(f #w(a) #@x #?\"s\" #{y})" '("#w(a)" "#@x" "#?\"s\"" "#{y}"))
+     ((lines "(f)" "#w(a)") '("#w(a)"))
+     ("#w(a)#w(b)" '("#w(a)" "#w(b)"))
+     ("(f (g (h #w(a)) #w(b)) #w(c))" '("#w(a)" "#w(b)" "#w(c)"))
+     ("#+sbcl (f #w(a)) #-sbcl (g #w(b))" '("#w(a)" "#w(b)"))
+     ("`(f ,#w(a) ,@(g #w(b)) #w(c))" '("#w(a)" "#w(b)" "#w(c)"))
+     ("'(#w(a) . #w(b))" '("#w(a)" "#w(b)")))
+  (let ((ps (read-source source)))
+    (ok (parsed-source-clean-p ps) source)
+    (ok (equal (opaque-texts ps) regions) source)
+    (ok (null (first-uncovered ps)) "lossless")))
+
+(deftest-parametrize unterminated-at-eof-terminates
+    ((source)
+     ("#w(")
+     ("(f #w")
+     ("(f #w(a")
+     ("(f (g #w(a (b")
+     ("#?\"")
+     ("(f #{a"))
+  (let ((ps (read-source source)))
+    (ok (not (parsed-source-clean-p ps)) source)))
+
+(deftest many-regions
+  (let* ((n 3000)
+         (source (with-output-to-string (s)
+                   (dotimes (i n) (format s "(defvar *v~D* #w(i32.const ~D))~%" i i))))
+         (ps (read-source source)))
+    (ok (parsed-source-clean-p ps))
+    (ok (= n (length (opaque-texts ps))))
+    (ok (= n (count :opaque-syntax (diagnostic-kinds ps))))))
+
+(defun random-source (next depth)
+  "A random mix of plain forms and regions, nested up to DEPTH. NEXT: a
+function of N giving a pseudo-random integer below N."
+  (flet ((pick (items) (elt items (funcall next (length items)))))
+    (with-output-to-string (s)
+      (labels ((emit (d)
+                 (case (if (zerop d) (funcall next 6) (funcall next 9))
+                   (0 (write-string (pick '("x" "12" ":k" "$f" "0x1" "'q" "#\\a" "\"str\"")) s))
+                   (1 (write-string (pick '("#w(a (b) c)" "#?\"s ${x}\"" "#@tok" "#{y (z)}" "#[1 [2]]" "#2@(p q)")) s))
+                   (2 (write-string (pick '("#'g" "#(1 2)" "#:u" "#x1F" "#| c |#")) s))
+                   (3 (write-string (pick '("; note" "")) s) (terpri s))
+                   (4 (write-string "#w(" s) (emit (max 0 (1- d))) (write-string ")" s))
+                   (5 (write-string (pick '("`" "," ",@" "#+sbcl " "#-sbcl ")) s) (emit (max 0 (1- d))))
+                   (t (write-char #\( s)
+                      (dotimes (i (funcall next 5)) (emit (1- d)) (write-char #\Space s))
+                      (write-char #\) s)))))
+        (dotimes (i (1+ (funcall next 4))) (emit depth) (terpri s))))))
+
+(deftest random-nestings-read-in-bounded-work
+  ;; random nestings of regions and plain forms, also cut at a random point:
+  ;; every read ends, conses (SBCL) at most a fixed multiple of its input,
+  ;; and a clean read of an uncut source is lossless
+  (let* ((seed 137)
+         (next (lambda (n) (mod (setf seed (mod (+ (* seed 1103515245) 12345) 2147483648)) n)))
+         (worst 0))
+    (dotimes (i 400)
+      (let* ((whole (random-source next (funcall next 7)))
+             (source (if (evenp i) whole (subseq whole 0 (funcall next (1+ (length whole))))))
+             (before #+sbcl (sb-ext:get-bytes-consed) #-sbcl 0)
+             (ps (read-source source))
+             (consed (- #+sbcl (sb-ext:get-bytes-consed) #-sbcl 0 before)))
+        (setf worst (max worst (floor consed (max 1 (length source)))))
+        (unless (< consed (+ (* 1024 1024) (* 20000 (length source))))
+          (fail (format nil "~D bytes consed for ~S" consed source)))
+        (when (and (evenp i) (parsed-source-clean-p ps) (first-uncovered ps))
+          (fail (format nil "not lossless: ~S" source)))))
+    (ok t (format nil "400 random sources; at most ~D bytes consed per input character" worst))))

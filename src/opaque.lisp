@@ -99,11 +99,14 @@ a double quote, else after C. NIL otherwise."
 
 (defun read-opaque-region (client stream start body-start)
   "Consume the region from START (absolute, at its first character) whose
-body starts at BODY-START from STREAM; return its placeholder."
+body starts at BODY-START from STREAM; return its placeholder. lisp-mcp#137:
+the stream only ever moves forward, past START: an end that would not is
+treated as unterminated, so a reader loop around a region always progresses."
   (let* ((string (source-string (client-text client)))
          (end (client-segment-end client))
-         (region-end (opaque-body-end string body-start end))
-         (here (eclector.base:source-position client stream)))
+         (here (eclector.base:source-position client stream))
+         (region-end (let ((e (opaque-body-end string body-start end)))
+                       (and e (> e start) (>= e here) e))))
     (if (null region-end)
         (restart-case
             (error 'opaque-region-unterminated
@@ -112,8 +115,9 @@ body starts at BODY-START from STREAM; return its placeholder."
                    :opener (subseq string start (min end (1+ body-start))))
           (eclector.base:recover ()
             :report "Read the region's opener alone."
-            (file-position stream (- (max body-start (1+ start)) (client-offset client)))
-            (make-opaque-placeholder (subseq string start (max body-start (1+ start))))))
+            (let ((resume (min end (max body-start (1+ start) here))))
+              (file-position stream (- resume (client-offset client)))
+              (make-opaque-placeholder (subseq string start resume)))))
         (let ((text (subseq string start region-end)))
           (file-position stream (- region-end (client-offset client)))
           (signal 'opaque-region-read :start start :end region-end :text text)
