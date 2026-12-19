@@ -1,5 +1,5 @@
 (defsystem "lisp-source-protocol"
-  :version "0.4.7"
+  :version "0.5.0"
   :description "Lossless Eclector CST, heuristic recovery and static analysis for Common Lisp source"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -13,6 +13,7 @@
                (:file "tokens")
                (:file "nodes")
                (:file "client")
+               (:file "opaque")
                (:file "scan")
                (:file "reader")
                (:file "locate")
@@ -40,7 +41,8 @@
                (:file "layout-test")
                (:file "comment-test")
                (:file "corpus-test")
-               (:file "select-test"))
+               (:file "select-test")
+               (:file "readtable-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

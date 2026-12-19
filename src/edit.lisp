@@ -143,7 +143,12 @@ plan, fails to remove one) or changes the top-level form count unexpectedly."
 (defun read-edit-source (text &key (min 1) max)
   "Read TEXT as edit input and return its PARSED-SOURCE, comments included, or
 signal EDIT-INPUT-UNREADABLE. MIN / MAX bound the number of forms."
-  (let ((ps (read-source text)))
+  (let ((ps (let ((standard (read-source text)))
+              ;; code in a file's extension syntax ([a, b]) reads with it
+              (if (parsed-source-clean-p standard)
+                  standard
+                  (let ((extended (read-source text :extended-syntax t)))
+                    (if (parsed-source-clean-p extended) extended standard))))))
     (unless (parsed-source-clean-p ps)
       (error 'edit-input-unreadable :text text :diagnostics (parsed-source-diagnostics ps)
                                     :imbalances (parsed-source-imbalances ps)))

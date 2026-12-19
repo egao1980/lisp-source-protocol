@@ -230,5 +230,10 @@ missing ) does not take the conditional's prefix away from its branch."
     (ok (= 1 (length (parsed-source-forms ps))))
     (ok (notany (lambda (d) (eq (diagnostic-severity d) :error)) (parsed-source-diagnostics ps)))))
 
-(deftest invalid-syntax-in-included-branch-is-still-an-error
-  (ok (not (parsed-source-clean-p (read-source "#+sbcl (#_NSLog x)" :features '(:sbcl))))))
+(deftest other-lisp-syntax-in-included-branch-is-opaque
+  ;; lisp-mcp#135: a dispatch character the reading Lisp lacks is an opaque
+  ;; region with a note, in an included branch as anywhere else
+  (let ((ps (read-source "#+sbcl (#_NSLog x)" :features '(:sbcl))))
+    (ok (parsed-source-clean-p ps))
+    (ok (equal (mapcar #'diagnostic-kind (parsed-source-diagnostics ps)) '(:opaque-syntax)))
+    (ok (eq (node-kind (node-at-path ps '(0 1 0))) :opaque))))

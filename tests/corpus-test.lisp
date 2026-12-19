@@ -61,12 +61,19 @@
                     (list f))))
     (nreverse sites)))
 
+(defun name-seed (pathname)
+  "A sampling seed from PATHNAME's file name."
+  (reduce (lambda (a c) (mod (+ (* a 31) (char-code c)) 2147483648))
+          (file-namestring pathname) :initial-value 1980))
+
 (deftest mutations-stay-local
-  (let ((seed 1980)
-        (trials 0) (local 0) (detected 0) (near 0))
+  (let ((trials 0) (local 0) (detected 0) (near 0))
     (dolist (f (corpus-files))
       (let* ((string (uiop:read-file-string f))
-             (ps (read-source string)))
+             (ps (read-source string))
+             ;; each file samples its own sites: a new or longer file elsewhere does
+             ;; not change which sites this one gets
+             (seed (name-seed f)))
         (when (parsed-source-clean-p ps)
           (let ((sites (coerce (mutation-sites ps) 'vector)))
             (dotimes (k (min 10 (length sites)))

@@ -32,6 +32,11 @@ PACKAGE is NIL (uninterned #:foo), :CURRENT, :KEYWORD or the package name string
   (name nil :read-only t)
   (initargs nil :read-only t))
 
+(defstruct (opaque-placeholder (:constructor make-opaque-placeholder (text)))
+  "Stands in for a region in a syntax the standard readtable does not have,
+which is never read: TEXT is the region as written (opaque.lisp)."
+  (text "" :type string :read-only t))
+
 (defun token-name= (token name)
   (and (symbol-token-p token)
        (string-equal (symbol-token-name token) name)))
