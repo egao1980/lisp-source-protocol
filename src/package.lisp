@@ -81,6 +81,12 @@
    #:parsed-source-clean-p
    #:read-source
    #:read-source-file
+   #:readtable-declaration-at
+   #:opaque-placeholder
+   #:opaque-placeholder-p
+   #:opaque-placeholder-text
+   #:opaque-region-unterminated
+   #:opaque-region-opener
    #:number-out-of-range
    #:*source-features*
    ;; locate

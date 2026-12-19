@@ -6,6 +6,8 @@
    (diagnostics :initarg :diagnostics :reader parsed-source-diagnostics)
    (imbalances :initarg :imbalances :reader parsed-source-imbalances)
    (path :initarg :path :initform nil :reader parsed-source-path)
+   (switches :initarg :switches :initform '() :reader parsed-source-switches
+             :documentation "Readtable switches, newest first: (offset mode node).")
    (hash :initarg :hash :reader parsed-source-hash))
   (:documentation "Result of READ-SOURCE: a :ROOT node over the whole text."))
 
@@ -22,6 +24,13 @@
   (and (null (parsed-source-imbalances ps))
        (notany (lambda (d) (eq (diagnostic-severity d) :error))
                (parsed-source-diagnostics ps))))
+
+(defun readtable-declaration-at (ps offset)
+  "The top-level form of PS that selects the readtable in effect at OFFSET:
+an (IN-READTABLE name) or a (SETF *READTABLE* ...), also inside EVAL-WHEN.
+NIL when the standard readtable is in effect there."
+  (let ((switch (switch-at (parsed-source-switches ps) offset)))
+    (and switch (eq (second switch) :extended) (third switch))))
 
 (defmethod print-object ((ps parsed-source) stream)
   (print-unreadable-object (ps stream :type t)
@@ -69,7 +78,18 @@ holding START, below END: where the next top-level form likely starts."
 
 ;;; Segment reading
 
-(defun read-segment (client text start end)
+(defun opaque-region-note (c)
+  "The :NOTE diagnostic for an OPAQUE-REGION-READ."
+  (let* ((text (opaque-region-text c))
+         (line (subseq text 0 (or (position #\Newline text) (length text)))))
+    (make-instance 'diagnostic
+                   :severity :note :kind :opaque-syntax
+                   :message (format nil "~A~:[~;...~]: syntax the standard readtable does not have, read opaquely"
+                                    (subseq line 0 (min 24 (length line)))
+                                    (< (min 24 (length line)) (length text)))
+                   :start (opaque-region-start c) :end (opaque-region-end c))))
+
+(defun read-segment (client text start end &key (top-level t))
   "Read forms in [START, END). Return (values nodes diagnostics broken)
 where BROKEN is (form-start . eof-conditions) for the first form that ran into
 END, or NIL. On BROKEN, NODES and DIAGNOSTICS stop before that form."
@@ -78,7 +98,8 @@ END, or NIL. On BROKEN, NODES and DIAGNOSTICS stop before that form."
          (eof (load-time-value (make-symbol "EOF")))
          (nodes '())
          (diags '()))
-    (setf (client-offset client) start)
+    (setf (client-offset client) start
+          (client-segment-end client) end)
     (loop
       (let ((form-diags '())
             (eof-conditions '())
@@ -98,8 +119,12 @@ END, or NIL. On BROKEN, NODES and DIAGNOSTICS stop before that form."
                                                           :note :error))
                                            form-diags))
                                    (when (eof-condition-p c) (push c eof-conditions))
-                                   (eclector.base:recover c))))
-                  (eclector.parse-result:read client stream nil eof))
+                                   (eclector.base:recover c)))
+                               (opaque-region-read
+                                 (lambda (c)
+                                   (push (opaque-region-note c) form-diags))))
+                  (let ((eclector.reader:*readtable* (client-readtable-at client read-start)))
+                    (eclector.parse-result:read client stream nil eof)))
               ;; Unrecoverable reader errors: keep the rest of the line range as unparsed.
               ((or eclector.base:stream-position-reader-error reader-error) (c)
                 (let* ((cut (or (find-cut string read-start end) end))
@@ -131,6 +156,7 @@ END, or NIL. On BROKEN, NODES and DIAGNOSTICS stop before that form."
                  (return (values (nreverse nodes) diags
                                  (list (node-start result) eof-conditions form-diags result))))
                 (t
+                 (when top-level (note-readtable-declaration client result))
                  (setf nodes (cons result (revappend orphans nodes)))
                  (setf diags (append form-diags diags)))))))))
 
@@ -238,7 +264,7 @@ stays one opaque form."
          (feature (find-if #'expression-node-p children)))
     (when feature
       (multiple-value-bind (nodes diags broken)
-          (read-segment client text (node-end feature) (node-end node))
+          (read-segment client text (node-end feature) (node-end node) :top-level nil)
         (when (and (null broken)
                    (notany (lambda (d) (eq (diagnostic-severity d) :error)) diags)
                    (some #'expression-node-p nodes))
@@ -261,14 +287,18 @@ is text before the first form, kept byte for byte, not read as Lisp."
         (if nl (1+ nl) (length string)))
       0))
 
-(defun read-source (string &key path (features (or *source-features* *features*)))
+(defun read-source (string &key path (features (or *source-features* *features*)) extended-syntax)
   "Read STRING into a PARSED-SOURCE. Never evaluates and never interns.
 A form that runs into end of input is re-read up to the next column-0 #\\( so
-the damage stays inside that form; the result records an IMBALANCE."
+the damage stays inside that form; the result records an IMBALANCE.
+Syntax the standard readtable does not have is read as :OPAQUE regions (see
+opaque.lisp); EXTENDED-SYNTAX true reads as if a non-standard readtable were
+selected from the start, so [ ... ] and { ... } are regions too."
   (let* ((text (make-source-text string))
          (s (source-string text))
          (n (length s))
-         (client (make-instance 'source-client :text text :features features))
+         (client (make-instance 'source-client :text text :features features
+                                               :switches (and extended-syntax (list (list 0 :extended nil)))))
          (nodes '())
          (diags '())
          (imbalances '())
@@ -313,6 +343,7 @@ the damage stays inside that form; the result records an IMBALANCE."
                      :diagnostics (sort (append diags (read-time-eval-diagnostics nodes))
                                         #'< :key #'diagnostic-start)
                      :imbalances (sort imbalances #'< :key #'imbalance-form-start)
+                     :switches (client-switches client)
                      :hash (text-hash s)))))
 
 (defun read-source-file (pathname &rest args &key features)

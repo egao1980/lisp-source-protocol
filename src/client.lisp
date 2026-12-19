@@ -8,6 +8,10 @@ Elements are keywords; comparison is by name, so no symbols are interned.")
   ((text :initarg :text :reader client-text)
    (offset :initarg :offset :initform 0 :accessor client-offset
            :documentation "Offset of the current segment stream in the full text.")
+   (segment-end :initform 0 :accessor client-segment-end
+                :documentation "End of the current segment in the full text.")
+   (switches :initarg :switches :initform '() :accessor client-switches
+             :documentation "Readtable switches seen so far, newest first: (offset mode node).")
    (features :initarg :features :reader client-features))
   (:documentation "Eclector client that builds NODEs, never interns or evaluates."))
 
@@ -72,26 +76,28 @@ Elements are keywords; comparison is by name, so no symbols are interned.")
 ;;; Parse results
 
 (defun classify-expression (text start value)
-  (let* ((string (source-string text))
-         (c0 (char string start))
-         (c1 (when (< (1+ start) (length string)) (char string (1+ start)))))
-    (case c0
-      (#\( :list)
-      (#\' :quote)
-      (#\` :quasiquote)
-      (#\, (if (eql c1 #\@) :unquote-splicing :unquote))
-      (#\" :string)
-      (#\# (case c1
-             (#\' :function)
-             (#\( :vector)
-             (#\\ :character)
-             ((#\+ #\-) :feature-conditional)
-             (#\: :symbol)
-             (t :dispatch)))
-      (t (typecase value
-           (symbol-token :symbol)
-           (number :number)
-           (t :token))))))
+  (if (opaque-placeholder-p value)
+      :opaque
+      (let* ((string (source-string text))
+             (c0 (char string start))
+             (c1 (when (< (1+ start) (length string)) (char string (1+ start)))))
+        (case c0
+          (#\( :list)
+          (#\' :quote)
+          (#\` :quasiquote)
+          (#\, (if (eql c1 #\@) :unquote-splicing :unquote))
+          (#\" :string)
+          (#\# (case c1
+                 (#\' :function)
+                 (#\( :vector)
+                 (#\\ :character)
+                 ((#\+ #\-) :feature-conditional)
+                 (#\: :symbol)
+                 (t :dispatch)))
+          (t (typecase value
+               (symbol-token :symbol)
+               (number :number)
+               (t :token)))))))
 
 (defmethod eclector.parse-result:make-expression-result
     ((client source-client) result children source)

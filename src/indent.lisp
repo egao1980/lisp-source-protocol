@@ -516,6 +516,21 @@ frame it belongs to and whether it counts (not absorbed by a prefix)."
                              (frame-forced-spec frame) 1))))))
         (loop while (< i n)
               do (cond
+                   ((consp in-string)
+                    ;; inside an opaque region: only its own brackets, strings and ; count
+                    (destructuring-bind (open close depth str) in-string
+                      (let ((c (char line i)))
+                        (incf i)
+                        (cond (str (cond ((char= c #\\) (incf i))
+                                         ((char= c #\") (setf str nil))))
+                              ((char= c #\\) (incf i))
+                              ((char= c #\") (setf str t))
+                              ((char= c #\;) (setf i n))
+                              ((char= c open) (incf depth))
+                              ((char= c close) (decf depth)))
+                        (setf in-string (if (and (not str) (char= c close) (<= depth 0))
+                                            nil
+                                            (list open close depth str))))))
                    ;; continuing a string
                    (in-string
                     (let ((c (char line i)))
@@ -554,14 +569,28 @@ frame it belongs to and whether it counts (not absorbed by a prefix)."
                                     (loop while (and (< i n) (token-char-p (char line i))) do (incf i))
                                     (note-head frame counted "#\\")))
                              (t
-                              ;; #p"..", #S(..), #A(..), #C(..): a prefix; #:foo, #x1F: a token
+                              ;; #p"..", #S(..), #A(..), #C(..): a prefix; #:foo, #x1F: a token;
+                              ;; #w(..), #{..}: an opaque region (lisp-mcp#135), kept like a string
                               (let ((j (1+ i)))
                                 (loop while (and (< j n) (digit-char-p (char line j))) do (incf j))
-                                (if (and (< (1+ j) n) (alpha-char-p (char line j))
-                                         (member (char line (1+ j)) '(#\( #\")))
-                                    (progn (start-element :prefix 1) (setf i (1+ j)))
-                                    (multiple-value-bind (frame counted) (start-element)
-                                      (note-head frame counted (note-text frame counted (read-token))))))))))
+                                (let* ((c (and (< j n) (char line j)))
+                                       (bracket (cond ((null c) nil)
+                                                      ((find c +standard-dispatch-characters+) nil)
+                                                      ((find c "[{") j)
+                                                      ((and (< (1+ j) n) (not (opaque-token-end-p c))
+                                                            (find (char line (1+ j)) "([{"))
+                                                       (1+ j)))))
+                                  (cond (bracket
+                                         (start-element)
+                                         (let ((open (char line bracket)))
+                                           (setf in-string (list open (ecase open (#\( #\)) (#\[ #\]) (#\{ #\})) 0 nil)
+                                                 i bracket)))
+                                        ((and (< (1+ j) n) (alpha-char-p (char line j))
+                                              (member (char line (1+ j)) '(#\( #\")))
+                                         (start-element :prefix 1) (setf i (1+ j)))
+                                        (t
+                                         (multiple-value-bind (frame counted) (start-element)
+                                           (note-head frame counted (note-text frame counted (read-token))))))))))))
                         (t (multiple-value-bind (frame counted) (start-element)
                              (note-head frame counted (note-text frame counted (read-token)))))))))))
       (setf (first state) stack

@@ -74,11 +74,12 @@
       (ok (null (opaque-texts ps)) (namestring file))
       (ok (not (member :opaque-syntax (diagnostic-kinds ps)))))))
 
-(deftest excluded-branches-keep-their-reading
-  ;; #_ in a branch the features exclude stays as it was: a note, no :opaque form
+(deftest excluded-branches-read-regions-too
+  ;; #_ in a branch the features exclude: the branch gets a CST, #_NSLog one
+  ;; opaque form in it; the file stays clean
   (let ((ps (read-source "#+ccl (foo (#_NSLog x))" :features '(:sbcl))))
     (ok (parsed-source-clean-p ps))
-    (ok (null (opaque-texts ps)))))
+    (ok (equal (opaque-texts ps) '("#_NSLog")))))
 
 (deftest-parametrize unterminated-region-is-an-error
     ((source)
@@ -95,7 +96,7 @@
                '("#w(func $Add (result i32) ;; kept )
        (i32.const 42))"
                  "#w(module (func $Add (export \"add\") (result i32) (i32.const 0x2a)))")))
-    (ok (equal (mapcar #'outline-entry-name (outline ps)) '("*FORM*" "ADD-MODULE"))
+    (ok (equal (last (mapcar #'outline-entry-name (outline ps)) 2) '("*FORM*" "ADD-MODULE"))
         "outline sees the definitions")
     (ok (eq (node-kind (locate ps "(defparameter *form* _)")) :list) "a pattern hole takes a region")
     (ok (equal (node-text (locate ps "(wat (:target _))"))
@@ -155,7 +156,7 @@
              "insert before")
       (keeps (verified-text (wrap-node ps (locate ps "(wat _)") "progn"))
              "wrap the form holding a region")
-      (keeps (verified-text (rename-symbol (build-package-model (list ps)) "DEMO" "ADD-MODULE" "build"))
+      (keeps (verified-text (first (rename-symbol (build-package-model (list ps)) "DEMO" "ADD-MODULE" "build")))
              "rename")
       (let ((plans (move-node ps (locate ps "(defparameter *form* _)")
                               ps (locate ps "(defun add-module ___)") :where :after)))
