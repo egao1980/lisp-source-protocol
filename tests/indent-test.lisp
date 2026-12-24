@@ -48,6 +48,21 @@
      ((lines "(loop for x in y" "      when x" "        collect x)") (lines "(loop for x in y" "      when x" "        collect x)")))
   (ok (equal (indent-code input) expected)))
 
+(deftest-parametrize test-definers-indent-like-defun
+    ;; lisp-mcp#81: FiveAM TEST and friends take their body at 2
+    ((input expected)
+     ((lines "(test name" "(is (= 1 1))" "(is t))") (lines "(test name" "  (is (= 1 1))" "  (is t))"))
+     ((lines "(fiveam:test name" "(is t))") (lines "(fiveam:test name" "  (is t))"))
+     ((lines "(5am:test name" "(is t))") (lines "(5am:test name" "  (is t))"))
+     ((lines "(1+ a" "b)") (lines "(1+ a" "    b)"))
+     ((lines "(1 2" "3)") (lines "(1 2" " 3)"))
+     ((lines "(define-test name" "(is = 1 1))") (lines "(define-test name" "  (is = 1 1))"))
+     ((lines "(def-suite s" ":description \"x\")") (lines "(def-suite s" "  :description \"x\")")))
+  (ok (equal (let ((*indentation* (make-hash-table :test #'equal)))
+               (reset-indentation)
+               (indent-code input))
+             expected)))
+
 ;;; #17: what SLIME does (Emacs 29 + slime-cl-indent.el, indent-region on the
 ;;; flush-left input; outputs copied from that oracle).
 (deftest-parametrize slime-lambda-lists-and-specials
