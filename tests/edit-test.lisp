@@ -43,6 +43,37 @@
       (lines "(defun f ()" "  (let ((x 1))" "    x))")))
   (ok (equal (apply #'run-op source path op args) expected)))
 
+(deftest-parametrize edits-keep-line-comments
+    ((source path op args expected)
+     ;; lisp-mcp#142: a comment after the deleted last form keeps its lines
+     ((lines "(a)" "" "(b)" "" ";;; trailing" ";;; comment" "") '(1) #'delete-node '()
+      (lines "(a)" "" ";;; trailing" ";;; comment" ""))
+     ;; lisp-mcp#114: a comment written with the new form replaces the one on its line
+     ((lines "(a)" "(b)  ; done" "(c)") '(1) #'replace-node '("(b 2)  ; done")
+      (lines "(a)" "(b 2)  ; done" "(c)"))
+     ((lines "(f (a)" "   (b)) ; done") '(0 2) #'replace-node '("(b 2) ; done")
+      (lines "(f (a)" "   (b 2)) ; done"))
+     ;; ...and one written without a comment keeps the line's
+     ((lines "(a)" "(b)  ; done" "(c)") '(1) #'replace-node '("(b 2)")
+      (lines "(a)" "(b 2)  ; done" "(c)")))
+  (ok (equal (apply #'run-op source path op args) expected)))
+
+(deftest-parametrize comment-lines-alone-are-inserted
+    ;; lisp-mcp#80: an insert of ; comment lines only
+    ((source path op args expected)
+     ((lines "(a)" "" "(b)" "") '(0) #'insert-after (list (lines ";;; about b" ";;; more"))
+      (lines "(a)" "" ";;; about b" ";;; more" "" "(b)" ""))
+     ((lines "(a)" "" "(b)" "") '(1) #'insert-after '(";;; end")
+      (lines "(a)" "" "(b)" "" ";;; end" ""))
+     ("(f a b)" '(0 1) #'insert-after '(";; c") (lines "(f a" "   ;; c" "   b)"))
+     ((lines "(defun a ()" "  1)") '(0 3) #'insert-after '(";; at end")
+      (lines "(defun a ()" "  1" "  ;; at end" "  )")))
+  (ok (equal (apply #'run-op source path op args) expected)))
+
+(deftest blank-insert-is-refused
+  (let ((ps (read-source "(a b)")))
+    (ok (signals (insert-after ps (node-at-path ps '(0 1)) "   ") 'edit-input-unreadable))))
+
 (deftest unreadable-input-is-rejected
   (let* ((ps (read-source "(a b)"))
          (node (node-at-path ps '(0 1))))

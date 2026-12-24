@@ -414,6 +414,12 @@ in between), or NODE-START. NODE starts its line."
     (line-break-between-p (node-string (first nodes)) (node-start (first nodes))
                           (comment-end (car (last nodes))))))
 
+(defun input-ends-in-comment-line-p (input)
+  "True when edit input INPUT ends with a ; comment on a line of its own
+(lisp-mcp#80: comment lines alone, or after the last form's line)."
+  (and (not (trailing-input-comment input))
+       (eq (node-kind (car (last (parsed-source-nodes input)))) :comment)))
+
 (defun lay-out-input (input &optional split)
   "Edit input INPUT (a PARSED-SOURCE) as written, comments included: its text
 from the first form or comment to the last. SPLIT, a string, replaces the
@@ -474,7 +480,7 @@ the line, that code moves to the next line."
                                    (input-text layout))
                       node from :input-column (input-column layout) :sibling-column sibling
                       :shift (- (node-column node) (input-column layout)))
-      (multiple-value-bind (tail closers-end) (line-tail s end)
+      (multiple-value-bind (tail closers-end line-comment) (line-tail s end)
         (flet ((new-line (keyword)
                  (format nil "~%~A" (spaces (if (top-level-node-p node)
                                                 0
@@ -485,7 +491,8 @@ the line, that code moves to the next line."
                    (:closers
                     (let ((closers (remove-if #'blank-char-p (subseq s end closers-end))))
                       (if (or (input-comment layout) (input-ends-in-comment layout))
-                          (make-text-edit from closers-end
+                          ;; #114: the input's comment takes the place of the one on the line
+                          (make-text-edit from (if (and line-comment (input-comment layout)) (line-end s end) closers-end)
                                           (concatenate 'string text
                                                        (if (input-ends-in-comment layout) (new-line nil) "")
                                                        closers (input-tail layout)))
@@ -514,6 +521,10 @@ the line, that code moves to the next line."
                                                             (shift-continuation (node-text follow)
                                                                                 (- column (node-column follow)))))))
                             (t (make-text-edit from end text)))))
+                   (:comment
+                    ;; #114: the input's comment takes the place of the one on the line
+                    (make-text-edit from (if (input-comment layout) (line-end s end) end)
+                                    (concatenate 'string text (input-tail layout))))
                    (t (make-text-edit from end (concatenate 'string text (input-tail layout))))))))))))
 
 (defun replace-comment-block (parsed block new-text)
@@ -564,6 +575,19 @@ the file the blank lines before it, keeping the final newline."
          (format nil "~%~A" (make-string (node-column node) :initial-element #\Space)))
         (t " ")))
 
+(defun read-insert-input (text)
+  "TEXT read as edit input for an insert: forms, comments or both
+(lisp-mcp#80: comment lines alone are an insert too), not nothing."
+  (let ((input (read-edit-source text :min 0)))
+    (unless (parsed-source-nodes input)
+      (error 'edit-input-unreadable
+             :text text
+             :diagnostics (list (make-instance 'diagnostic
+                                               :severity :error :kind :form-count
+                                               :message "expected forms or comments to insert"
+                                               :start 0 :end (length text)))))
+    input))
+
 (defun insert-after (parsed node text)
   "Insert the forms read from TEXT after NODE, as siblings, with the comments
 written around them. Every form is written, #+/#- ones included whatever the
@@ -571,7 +595,7 @@ reading features. A comment that ends NODE's line stays on it."
   (let ((node (conditional-unit node)))
     (ensure-editable node :insert-after)
     (ensure-sibling-context node :insert-after)
-    (let ((input (read-edit-source text)))
+    (let ((input (read-insert-input text)))
       (plan parsed :insert-after (list (insert-after-edit node input))
                    :form-delta (if (top-level-node-p node) (length (parsed-source-forms input)) 0)))))
 
@@ -582,7 +606,7 @@ reading features. The ; comment lines right above NODE stay with it."
   (let ((node (conditional-unit node)))
     (ensure-editable node :insert-before)
     (ensure-sibling-context node :insert-before)
-    (let ((input (read-edit-source text)))
+    (let ((input (read-insert-input text)))
       (plan parsed :insert-before (list (insert-before-edit node input))
                    :form-delta (if (top-level-node-p node) (length (parsed-source-forms input)) 0)))))
 
@@ -601,6 +625,8 @@ last new form goes after the closing parens that follow it."
          (input-comment (trailing-input-comment input)))
     (multiple-value-bind (tail closers-end line-comment) (line-tail s end)
       (let* ((own (or top (eq tail :comment)
+                      ;; lisp-mcp#80: comment lines alone go on lines of their own
+                      (input-ends-in-comment-line-p input)
                       (if next
                           (line-break-between-p s end (node-start next))
                           (or (line-prefix-blank-p node) multi (and line-comment input-comment t)))))
@@ -689,6 +715,8 @@ comment; else NODE stays on the line, after it."
                                                 (format nil "~%~A" (spaces column))))))
           (t
            (let* ((down (or (input-multi-line-p input) (trailing-input-comment input)
+                            ;; lisp-mcp#80: comment lines alone end on a line of their own
+                            (input-ends-in-comment-line-p input)
                             (and next (line-break-between-p s (node-end node) (node-start next)))))
                   (layout (lay-out-input input (and down (string #\Newline))))
                   (sibling (and next (line-prefix-blank-p next) (node-column next))))
@@ -720,7 +748,9 @@ form of a #+/#- branch goes with its prefix."
          (after (skip-ws-forward s end))
          (closer-next (and (< after (length s)) (char= (char s after) #\))))
          (prev (previous-sibling node)))
-    (when (and (top-level-node-p node) prev (null (next-sibling node)))
+    (when (and (top-level-node-p node) prev (null (next-sibling node))
+               ;; #142: a comment after it keeps its lines
+               (= after (length s)))
       ;; the last top-level form: take the blank lines before it too, keep
       ;; the file's final newline
       (return-from delete-node

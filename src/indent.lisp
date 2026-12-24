@@ -68,6 +68,12 @@ spec such as (4 4 &BODY) or (&LAMBDA &BODY): the number of elements before
     ;; 0.2.8 (#17): SLIME's (5 &body): the protected form 5 in
     ("TAGBODY" . 0) ("UNLESS" . 1) ("UNWIND-PROTECT" :special 1 5) ("WHEN" . 1)
     ("PRINT-UNREADABLE-OBJECT" . 1) ("DEFTEST" . 1) ("TESTING" . 1)
+    ;; lisp-mcp#81: test frameworks' definers (FiveAM, Parachute)
+    ("TEST" . 1)
+    ("DEF-TEST" . 1)
+    ("DEFINE-TEST" . 1)
+    ("DEF-SUITE" . 1)
+    ("DEF-FIXTURE" . 2)
     ("DEFSYSTEM" . 1) ("DEFINE-CONDITION" . 2) ("DEFCLASS" . 2) ("DEFGENERIC" . 2)
     ("DEFMETHOD" . 2) ("DEFUN" . 2) ("DEFMACRO" . 2) ("DEFTYPE" . 2)
     ("DEFINE-COMPILER-MACRO" . 2) ("DEFSETF" . 2) ("DEFINE-SETF-EXPANDER" . 2)
@@ -99,6 +105,15 @@ FLET-like definitions' the element after the name.")
 
 (defparameter *method-option-operators* '("DEFGENERIC")
   "Operators whose (:method …) options indent like a DEFMETHOD body.")
+
+(defun number-text-p (text)
+  "lisp-mcp#81: True when TEXT, a token starting with a digit, reads as a
+number; 5am:test and 1+ are symbols."
+  (and (plusp (length text))
+       (digit-char-p (char text 0))
+       (every (lambda (c) (or (digit-char-p c) (find c ".+-/eEdDfFsSlL"))) text)
+       (let ((last (char text (1- (length text)))))
+         (or (digit-char-p last) (char= last #\.)))))
 
 (defun bare-operator-name (name)
   "NAME upcased, without a package prefix."
@@ -500,7 +515,7 @@ frame it belongs to and whether it counts (not absorbed by a prefix)."
                    (setf (frame-head frame) text
                          (frame-head-kind frame)
                          (cond ((and (plusp (length text)) (char= (char text 0) #\:)) :keyword)
-                               ((or (zerop (length text)) (digit-char-p (char text 0))
+                               ((or (zerop (length text)) (number-text-p text)
                                     (char= (char text 0) #\#))
                                 :other)
                                (t :symbol)))
