@@ -27,7 +27,7 @@
   :in-order-to ((test-op (test-op "lisp-source-protocol/tests"))))
 
 (defsystem "lisp-source-protocol/tests"
-  :depends-on ("lisp-source-protocol" "rove")
+  :depends-on ("lisp-source-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
