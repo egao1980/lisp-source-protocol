@@ -204,16 +204,41 @@
     out))
 
 (defun struct-defined-names (form)
+  "#49: names DEFSTRUCT FORM defines: the type, accessors (:CONC-NAME), constructors
+(:CONSTRUCTOR, several or NIL), copier (:COPIER) and predicate (:PREDICATE)."
   (let* ((spec (second (node-forms form)))
          (name (if (eq (node-kind spec) :list) (node-symbol-name (first (node-forms spec)))
-                   (node-symbol-name spec))))
+                   (node-symbol-name spec)))
+         (options (when (eq (node-kind spec) :list) (rest (node-forms spec))))
+         (prefix (format nil "~A-" name))
+         (constructors '()) (default-constructor t)
+         (copier (format nil "COPY-~A" name))
+         (predicate (format nil "~A-P" name)))
     (when name
-      (list* name (format nil "MAKE-~A" name) (format nil "~A-P" name) (format nil "COPY-~A" name)
-             (loop for slot in (cddr (node-forms form))
-                   for slot-name = (if (eq (node-kind slot) :list)
-                                       (node-symbol-name (first (node-forms slot)))
-                                       (node-symbol-name slot))
-                   when slot-name collect (format nil "~A-~A" name slot-name))))))
+      (dolist (option options)
+        (let* ((parts (if (eq (node-kind option) :list) (node-forms option) (list option)))
+               (key (node-symbol-name (first parts)))
+               (arg (second parts))
+               (value (and arg (node-symbol-name arg))))
+          (cond ((equal key "CONC-NAME")
+                 (setf prefix (if (or (null arg) (equal value "NIL")) "" (or value prefix))))
+                ((equal key "CONSTRUCTOR")
+                 (when arg
+                   (setf default-constructor nil)
+                   (unless (equal value "NIL") (when value (push value constructors)))))
+                ((equal key "COPIER")
+                 (when arg (setf copier (if (equal value "NIL") nil value))))
+                ((equal key "PREDICATE")
+                 (when arg (setf predicate (if (equal value "NIL") nil value)))))))
+      (when default-constructor (push (format nil "MAKE-~A" name) constructors))
+      (append (list name)
+              constructors
+              (remove nil (list copier predicate))
+              (loop for slot in (cddr (node-forms form))
+                    for slot-name = (if (eq (node-kind slot) :list)
+                                        (node-symbol-name (first (node-forms slot)))
+                                        (node-symbol-name slot))
+                    when slot-name collect (format nil "~A~A" prefix slot-name))))))
 
 (defun restart-names (head forms)
   "0.4.3 (#35): restart names a form establishes or names: RESTART-CASE
