@@ -95,6 +95,23 @@
     (ok (= 1 (length diagnostics)) "only GHOST is undefined")
     (ok (search "GHOST" (diagnostic-message (first diagnostics))))))
 
+(deftest struct-options-define-names
+  ;; #49: DEFSTRUCT options name the accessors, constructors, copier and predicate
+  (let* ((source (read-source
+                  (lines "(defpackage #:p (:use #:cl) (:export #:td-name #:tdef-p #:new-td #:make-tdef #:copy-tdef"
+                         "  #:span #:build-span #:span-p #:copy-span #:make-span #:raw #:is-raw #:ghost))"
+                         "(in-package #:p)"
+                         "(defstruct (tdef (:conc-name td-) (:constructor new-td (name)) (:constructor make-tdef)) name)"
+                         "(defstruct (span (:conc-name nil) (:constructor build-span) (:copier nil)) span)"
+                         "(defstruct (raw (:conc-name) (:predicate is-raw) (:copier copy-it)) raw)")))
+         (messages (mapcar #'diagnostic-message
+                           (lint source :model (build-package-model (list source)) :rules '(:undefined-export)))))
+    (ok (= 3 (length messages)) "GHOST, COPY-SPAN and MAKE-SPAN are undefined")
+    (dolist (name '("GHOST" "COPY-SPAN" "MAKE-SPAN"))
+      (ok (find-if (lambda (m) (search name m)) messages) name))
+    (dolist (name '("TD-NAME" "TDEF-P" "NEW-TD" "MAKE-TDEF" "COPY-TDEF" "SPAN" "BUILD-SPAN" "SPAN-P" "RAW" "IS-RAW"))
+      (ok (notany (lambda (m) (search (format nil "exports ~A," name) m)) messages) name))))
+
 (deftest missing-in-package
   (ok (member :missing-in-package (lint-kinds "(defun f () 1)" :rules '(:missing-in-package))))
   (ok (null (lint-kinds (lines "(in-package :x)" "(defun f () 1)") :rules '(:missing-in-package))))
