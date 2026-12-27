@@ -351,6 +351,35 @@ selector (or NIL) without an error, and a printed one reads back."
     (ok (null failed) (format nil "~D selectors agree with their patterns~@[; not: ~{~A~^, ~}~]"
                               checked (subseq failed 0 (min 5 (length failed)))))))
 
+(defun printed-and-found (ps)
+  "NODE-SELECTOR of each node of PS, and whether LOCATE finds that node by it."
+  (let ((results '()))
+    (walk-nodes (lambda (n)
+                  (let ((printed (node-selector n)))
+                    (push (list printed (and printed (eq n (locate ps printed)))) results)))
+                (parsed-source-forms ps))
+    results))
+
+;; #52: the memos of the last root are shared by the threads of a server
+(deftest selectors-of-several-threads
+  (let* ((texts (loop for file from 0 below 4
+                      collect (format nil "~{~A~%~}"
+                                      (loop for i below 25
+                                            collect (format nil "(defun f~D-~D (x) (list x (g x ~D) (g x ~D)))"
+                                                            file i i (* file i))))))
+         (expected (mapcar (lambda (text) (printed-and-found (read-source text))) texts))
+         (shared (mapcar #'read-source texts))
+         (threads (loop for thread below 8
+                        collect (let ((thread thread))
+                                  (stack-concurrency:make-thread
+                                   (lambda ()
+                                     (loop repeat 6
+                                           for file = (mod thread 4) then (mod (1+ file) 4)
+                                           always (equal (nth file expected)
+                                                         (handler-case (printed-and-found (nth file shared))
+                                                           (error (e) e))))))))))
+    (ok (every #'stack-concurrency:join-thread threads))))
+
 (deftest old-locators-unchanged
   (let ((ps (read-source *select-source*)))
     (ok (eq (locate ps '(:definition "defun" "foo")) (locate ps "defun foo")))

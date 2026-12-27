@@ -780,14 +780,15 @@ looks into a bindings or slot list."
           ((or (numberp p) (characterp p)) (cons :atom (prin1-to-string p))))))
 
 (defun root-index (root)
-  (if (eq (car *index-memo*) root)
-      (cdr *index-memo*)
-      (let ((table (make-hash-table :test #'equal)))
-        (dolist (n (reverse (step-descendants root)))
-          (let ((key (node-key n)))
-            (when key (push n (gethash key table)))))
-        (setf *index-memo* (cons root table))
-        table)))
+  (let ((memo *index-memo*))
+    (if (eq (car memo) root)
+        (cdr memo)
+        (let ((table (make-hash-table :test #'equal)))
+          (dolist (n (reverse (step-descendants root)))
+            (let ((key (node-key n)))
+              (when key (push n (gethash key table)))))
+          (setf *index-memo* (cons root table))
+          table))))
 
 (defun scope-pool (context p)
   "The nodes below CONTEXT a search for P looks at, in file order."
@@ -1395,7 +1396,20 @@ and 4 per step from an end, plus EXTRA."
                     (out (format nil "(:nth ~D ~A)" index text)))
                (values out (+ (length out) 8 (* 4 (1- (abs index))) extra)))))))
 
-(defvar *selector-memo* nil "(root . table) of NODE-SELECTOR results for the last root.")
+(defvar *selector-memo* nil
+  "(root . table) of NODE-SELECTOR results for the last root. Threads share it:
+read it once, use the table under *SELECTOR-LOCK*.")
+
+(defvar *selector-lock* (stack-concurrency:make-lock :name "node selectors"))
+
+(defun selector-table (root)
+  (stack-concurrency:with-lock (*selector-lock*)
+    (let ((memo *selector-memo*))
+      (if (eq (car memo) root)
+          (cdr memo)
+          (let ((table (make-hash-table :test #'eq)))
+            (setf *selector-memo* (cons root table))
+            table)))))
 
 (defun parent-shaped-pattern (node)
   "(head [name] _ … (:target _) ___): NODE by its place in its parent list,
@@ -1456,20 +1470,17 @@ every result reads back as a pattern. NIL for trivia, the root and #+/#-
 forms."
   (when (and (expression-node-p node) (node-parent node)
              (not (eq (node-kind node) :feature-conditional)))
-    (let* ((root (node-root node))
-           (table (if (eq (car *selector-memo*) root)
-                      (cdr *selector-memo*)
-                      (let ((table (make-hash-table :test #'eq)))
-                        (setf *selector-memo* (cons root table))
-                        table))))
-      (multiple-value-bind (text found) (gethash node table)
+    (let ((table (selector-table (node-root node))))
+      (multiple-value-bind (text found)
+          (stack-concurrency:with-lock (*selector-lock*) (gethash node table))
         (if found
             text
-            (setf (gethash node table)
-                  (let ((text (pattern-selector node)))
-                    (if (and text (char/= (char text 0) #\())
-                        (format nil "(:quote ~A)" text)
-                        text))))))))
+            (let* ((pattern (pattern-selector node))
+                   (text (if (and pattern (char/= (char pattern 0) #\())
+                             (format nil "(:quote ~A)" pattern)
+                             pattern)))
+              (stack-concurrency:with-lock (*selector-lock*)
+                (setf (gethash node table) text))))))))
 
 ;;; Insertion by position: where first / last
 
