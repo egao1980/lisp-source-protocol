@@ -106,3 +106,10 @@ clean, the forms after it are found, and the text round-trips."
       (ok d)
       (ok (and d (string= "1d999" (subseq source (diagnostic-start d) (diagnostic-end d))))))
     (ok (equal "(defun keep () :ok)" (node-text (second (parsed-source-forms ps)))))))
+
+(deftest text-hash-is-fnv-1a-64
+  ;; published values, then code points past one and two octets
+  (ok (equal "cbf29ce484222325" (text-hash "")))
+  (ok (equal "af63dc4c8601ec8c" (text-hash "a")))
+  (ok (equal "85944171f73967e8" (text-hash "foobar")))
+  (ok (equal "cafe1c0c99cfda69" (text-hash (map 'string #'code-char '(#x1f600 #x20ac))))))
