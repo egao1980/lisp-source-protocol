@@ -107,6 +107,53 @@ clean, the forms after it are found, and the text round-trips."
       (ok (and d (string= "1d999" (subseq source (diagnostic-start d) (diagnostic-end d))))))
     (ok (equal "(defun keep () :ok)" (node-text (second (parsed-source-forms ps)))))))
 
+;; #57: 1.0e-10000000 took 51 s, its power of ten was worked out exactly.
+(deftest-parametrize huge-exponents-read-at-once
+    ((token value kinds)
+     ("1.0e-10000000" 0f0 '())
+     ("-1.0e-10000000" -0f0 '())
+     ("1.0e10000000" 0 '(:number-out-of-range))
+     ("+1.e+10000000" 0 '(:number-out-of-range))
+     (".5E-10000000" 0f0 '())
+     ("0.0e10000000" 0f0 '())
+     ("0e-10000000" 0f0 '())
+     ("1d-10000000" 0d0 '())
+     ("1D10000000" 0 '(:number-out-of-range))
+     ("1s-10000000" 0s0 '())
+     ("1s10000000" 0 '(:number-out-of-range))
+     ("1f-10000000" 0f0 '())
+     ("1f10000000" 0 '(:number-out-of-range))
+     ("1l-10000000" 0l0 '())
+     ("1l10000000" 0 '(:number-out-of-range))
+     ("1e-00000000000000000001" 1f-1 '())
+     ("1e99999999999999999999999999" 0 '(:number-out-of-range)))
+  (let* ((start (get-internal-real-time))
+         (ps (read-source token))
+         (seconds (/ (- (get-internal-real-time) start) internal-time-units-per-second))
+         (node (first (parsed-source-forms ps))))
+    (ok (< seconds 1/2))
+    (ok (eq :number (node-kind node)))
+    (ok (equal token (node-text node)))
+    (ok (eql value (node-value node)))
+    (ok (equal kinds (mapcar #'diagnostic-kind (parsed-source-diagnostics ps))))
+    (dolist (d (parsed-source-diagnostics ps))
+      (ok (= 0 (diagnostic-start d)))
+      (ok (= (length token) (diagnostic-end d))))))
+
+(deftest huge-exponent-with-as-many-digits-keeps-its-value
+  ;; the exponent is only cut where the result cannot change
+  (let ((zeros (make-string 6000 :initial-element #\0)))
+    (ok (eql 1f0 (node-value (first (parsed-source-forms (read-source (format nil "1~A.0e-6000" zeros)))))))
+    (ok (eql 1f0 (node-value (first (parsed-source-forms (read-source (format nil "0.~A1e6001" zeros)))))))))
+
+(deftest huge-exponent-look-alikes-stay-symbols-and-integers
+  (flet ((value (string) (node-value (first (parsed-source-forms (read-source string))))))
+    (dolist (token '("x1e10000000" "e10000000" ".e10000000" "1e10000000x" "1.0e-10000000-" "1.2.3e10000000"))
+      (ok (equal (string-upcase token) (symbol-token-name (value token)))))
+    (ok (equal "1e10000000" (symbol-token-name (value "1\\e10000000"))))
+    (let ((*read-base* 16))
+      (ok (eql #x1e10000000 (value "1e10000000"))))))
+
 (deftest text-hash-is-fnv-1a-64
   ;; published values, then code points past one and two octets
   (ok (equal "cbf29ce484222325" (text-hash "")))
