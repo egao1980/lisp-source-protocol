@@ -161,10 +161,56 @@ Elements are keywords; comparison is by name, so no symbols are interned.")
              (format s "Number ~A is out of range for this Lisp (~A)"
                      (number-out-of-range-token c) (type-of (number-out-of-range-cause c))))))
 
+;;; Eclector works out a float as mantissa * 10^exponent with exact integers:
+;;; 1.0e-10000000 takes a minute (#57). An exponent far outside every float
+;;; format is cut before that; the result is the same.
+
+(defconstant +exponent-limit+ 20000
+  "Beyond the exponents of all float formats, 15-bit long floats included.")
+
+(defun float-exponent-start (token read-base)
+  "Index of the first exponent digit when TOKEN is a float with an exponent, or
+NIL. In a READ-BASE where the marker is a digit, 1e5 is an integer."
+  (let ((n (length token)) (i 0) (digits 0) (point nil))
+    (flet ((digits ()
+             (loop while (and (< i n) (digit-char-p (char token i))) do (incf i) count t))
+           (sign ()
+             (when (and (< i n) (find (char token i) "+-")) (incf i))))
+      (sign)
+      (incf digits (digits))
+      (when (and (< i n) (char= (char token i) #\.))
+        (setf point t)
+        (incf i)
+        (incf digits (digits)))
+      (when (and (plusp digits) (< i n)
+                 (find (char token i) "esfdl" :test #'char-equal)
+                 (or point (not (digit-char-p (char token i) read-base))))
+        (incf i)
+        (sign)
+        (let ((start i))
+          (when (and (plusp (digits)) (= i n))
+            start))))))
+
+(defun cut-exponent (token read-base)
+  "TOKEN, or a copy with a smaller exponent when it is a float whose exponent is
+so large that every mantissa of that many digits overflows or underflows."
+  (let* ((n (length token))
+         (limit (+ +exponent-limit+ n))
+         (start (float-exponent-start token read-base))
+         (first (and start (position 0 token :start start :key #'digit-char-p :test-not #'eql))))
+    (if (and first
+             (or (> (- n first) 9)      ; no need to parse a very long one
+                 (> (parse-integer token :start first) limit)))
+        (coerce (format nil "~A~D" (subseq token 0 start) limit) '(simple-array character (*)))
+        token)))
+
 (defmethod eclector.reader:interpret-token :around
     ((client source-client) stream token escape-ranges)
-  (declare (ignore escape-ranges))
-  (handler-case (call-next-method)
+  (handler-case (call-next-method client stream
+                                  (if escape-ranges
+                                      token
+                                      (cut-exponent token (eclector.reader:state-value client '*read-base*)))
+                                  escape-ranges)
     (arithmetic-error (e)
       (restart-case
           (error 'number-out-of-range
