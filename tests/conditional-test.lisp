@@ -98,6 +98,24 @@ missing ) does not take the conditional's prefix away from its branch."
                    (mapcar (lambda (e) (feature-prefix (outline-entry-node e))) entries)))
         (ok (every (lambda (e) (equal "P" (outline-entry-package e))) (rest entries)))))))
 
+;; #58: such a branch was dropped, so the outline depended on the host.
+(deftest-parametrize outline-keeps-a-branch-with-a-value-the-host-lacks
+    ((token kind)
+     ("#\\No_Such_Name" :character)
+     ("1d999" :number)
+     ("1/0" :number))
+  (dolist (prefix '("" "#+slow " "#-fast " "#+slow #+slower "))
+    (let* ((source (format nil "~A(defun f () ~A) (defun g ())" prefix token))
+           (ps (read-source source :features '(:fast)))
+           (entries (outline ps))
+           (node (and (= 2 (length entries))
+                      (car (last (node-forms (outline-entry-node (first entries))))))))
+      (ok (equal '("F" "G") (mapcar #'outline-entry-name entries)))
+      (ok (and node (eq kind (node-kind node))))
+      (ok (and node (equal token (node-text node))))
+      ;; only a form that is read reports it
+      (ok (eq (string= prefix "") (not (parsed-source-clean-p ps)))))))
+
 (deftest locators-reach-every-branch
   (let ((source (lines "#+sbcl (defun impl () :sbcl)"
                        "#-sbcl (defun impl () :other)"

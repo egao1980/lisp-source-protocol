@@ -255,18 +255,26 @@ by this image, so nothing there would be evaluated)."
       (mapc #'walk nodes))
     (nreverse out)))
 
+(defparameter *value-error-kinds*
+  '(:unknown-character-name :number-out-of-range :zero-denominator)
+  "Reader errors about the value of one well-formed token, not about the syntax.
+Which tokens they hit depends on the host, so they do not hide a branch (#58).")
+
 (defun read-excluded-branch (client text node)
   "Give the excluded #+/#- NODE a CST of its branch: re-read the text after its
 feature expression as plain Lisp. A branch that does not read cleanly here
 (another implementation's reader syntax) keeps the suppressed input, so NODE
-stays one opaque form."
+stays one opaque form. A value this host lacks (*VALUE-ERROR-KINDS*) is fine."
   (let* ((children (node-children node))
          (feature (find-if #'expression-node-p children)))
     (when feature
       (multiple-value-bind (nodes diags broken)
           (read-segment client text (node-end feature) (node-end node) :top-level nil)
         (when (and (null broken)
-                   (notany (lambda (d) (eq (diagnostic-severity d) :error)) diags)
+                   (notany (lambda (d)
+                             (and (eq (diagnostic-severity d) :error)
+                                  (not (member (diagnostic-kind d) *value-error-kinds*))))
+                           diags)
                    (some #'expression-node-p nodes))
           (setf (node-children node)
                 (append (ldiff children (rest (member feature children))) nodes)))))))
