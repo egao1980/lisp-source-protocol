@@ -13,9 +13,15 @@
             :documentation "Alist of symbol name → package name (:import-from, :shadowing-import-from).")
    (local-nicknames :initarg :local-nicknames :initform '() :accessor package-info-local-nicknames
                     :documentation "Alist of nickname → package name.")
-   (node :initarg :node :initform nil :reader package-info-node)
-   (source :initarg :source :initform nil :reader package-info-source))
-  (:documentation "A package as declared in source. Names are upcased strings."))
+   (path :initarg :path :initform nil :reader package-info-path
+         :documentation "PARSED-SOURCE-PATH of the source that declares it.")
+   (start :initarg :start :reader package-info-start
+          :documentation "Offset of the package form in the text that was read.")
+   (end :initarg :end :reader package-info-end)
+   (line :initarg :line :reader package-info-line :documentation "1-based line of START.")
+   (column :initarg :column :reader package-info-column :documentation "0-based column of START."))
+  (:documentation "A package as declared in source. Names are upcased strings. It says where
+the package form is, and holds no node or source (#59)."))
 
 (defmethod print-object ((p package-info) stream)
   (print-unreadable-object (p stream :type t)
@@ -24,10 +30,10 @@
 (defclass package-model ()
   ((packages :initform (make-hash-table :test #'equal) :reader package-model-table
              :documentation "Name and nickname → PACKAGE-INFO.")
-   (sources :initarg :sources :initform '() :accessor package-model-sources)
-   (defined-names :initform nil :accessor package-model-defined-names
-                  :documentation "Cache for lint: names defined across SOURCES."))
-  (:documentation "Packages declared across a set of PARSED-SOURCEs."))
+   (defined-names :initform (make-hash-table :test #'equal) :reader package-model-defined-names
+     :documentation "For lint: name → T for each name the sources define."))
+  (:documentation "Packages declared across a set of PARSED-SOURCEs, and the names they
+define. It does not keep the sources (#59)."))
 
 (defun package-model-packages (model)
   "Distinct PACKAGE-INFOs declared in MODEL's sources, sorted by name."
@@ -61,8 +67,12 @@
 
 (defun parse-package-form (form source)
   (let* ((forms (node-forms form))
-         (info (make-instance 'package-info :name (designator-name (second forms))
-                                            :node form :source source)))
+         (info (multiple-value-bind (line column)
+                   (offset-line-column (parsed-source-text source) (node-start form))
+                 (make-instance 'package-info :name (designator-name (second forms))
+                                              :path (parsed-source-path source)
+                                              :start (node-start form) :end (node-end form)
+                                              :line line :column column))))
     (dolist (option (cddr forms) info)
       (let ((args (rest (node-forms option))))
         (flet ((names () (remove nil (mapcar #'designator-name args))))
@@ -103,14 +113,30 @@
       (mapc #'visit (parsed-source-forms parsed)))
     (nreverse out)))
 
+(defun package-infos (parsed)
+  "A PACKAGE-INFO for each package form of PARSED, in order. They do not hold
+PARSED, so an index can keep them for each file and make models from them
+(ADD-PACKAGE-INFO) without reading the files again."
+  (mapcar (lambda (form) (parse-package-form form parsed)) (package-forms parsed)))
+
+(defun add-package-info (model info)
+  "Put INFO in MODEL, over earlier packages of the same name, and return MODEL."
+  (dolist (name (cons (package-info-name info) (package-info-nicknames info)) model)
+    (setf (gethash name (package-model-table model)) info)))
+
+(defun add-package-source (model parsed)
+  "Add the packages PARSED declares and the names it defines to MODEL, and return
+MODEL. A caller with many files can read and add them one at a time: MODEL does
+not keep PARSED."
+  (note-defined-names parsed (package-model-defined-names model))
+  (dolist (info (package-infos parsed) model)
+    (add-package-info model info)))
+
 (defun build-package-model (sources)
-  "Package model over a list of PARSED-SOURCEs."
-  (let ((model (make-instance 'package-model :sources sources)))
+  "Package model over a list of PARSED-SOURCEs. See ADD-PACKAGE-SOURCE."
+  (let ((model (make-instance 'package-model)))
     (dolist (ps sources model)
-      (dolist (form (package-forms ps))
-        (let ((info (parse-package-form form ps)))
-          (dolist (name (cons (package-info-name info) (package-info-nicknames info)))
-            (setf (gethash name (package-model-table model)) info)))))))
+      (add-package-source model ps))))
 
 (defun find-package-info (model name)
   (and name (gethash (string-upcase name) (package-model-table model))))
@@ -228,10 +254,10 @@ CONTEXT-PACKAGE. Home is NIL for an uninterned #:symbol."
                           (equal (canonical-package-name model (designator-name (first args))) pkg))
                      (collect (rest args)))))))))))
 
-(defun find-references (model package-name symbol-name &key (sources (package-model-sources model)))
-  "All nodes in SOURCES naming PACKAGE-NAME::SYMBOL-NAME: resolved :SYMBOL
-nodes plus string designators in DEFPACKAGE options. Returns a list of
-(parsed-source . node) in source order per file."
+(defun find-references (model package-name symbol-name sources)
+  "All nodes in SOURCES (PARSED-SOURCEs) naming PACKAGE-NAME::SYMBOL-NAME:
+resolved :SYMBOL nodes plus string designators in DEFPACKAGE options. Returns a
+list of (parsed-source . node) in source order per file."
   (let ((pkg (canonical-package-name model (string-upcase package-name)))
         (name (string-upcase symbol-name))
         (out '()))
@@ -247,9 +273,9 @@ nodes plus string designators in DEFPACKAGE options. Returns a list of
                           (push (cons ps n) out)))))
                   (parsed-source-nodes ps)))))
 
-(defun find-definitions (model package-name symbol-name &key (sources (package-model-sources model)))
-  "Outline entries across SOURCES whose name resolves to PACKAGE-NAME::SYMBOL-NAME.
-Returns a list of (parsed-source . outline-entry)."
+(defun find-definitions (model package-name symbol-name sources)
+  "Outline entries across SOURCES (PARSED-SOURCEs) whose name resolves to
+PACKAGE-NAME::SYMBOL-NAME. Returns a list of (parsed-source . outline-entry)."
   (let ((pkg (canonical-package-name model (string-upcase package-name)))
         (name (string-upcase symbol-name))
         (out '()))

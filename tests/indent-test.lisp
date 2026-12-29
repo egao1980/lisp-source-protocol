@@ -244,6 +244,29 @@
                              "  (json-object \"a\" 1" "    \"b\" 2))")))))
     (reset-indentation)))
 
+;; #59: *INDENTATION* keeps the packages of earlier calls, not their sources
+(deftest learn-indentation-in-steps
+  (let ((packages (list (read-source "(defpackage :alpha (:use :cl) (:export :guarded))")
+                        (read-source "(defpackage :beta (:use :cl :alpha))")))
+        (macros (read-source "(in-package :alpha) (defmacro guarded (x &body body) `(progn ,x ,@body))")))
+    (flet ((learned ()
+             (list (operator-indentation "guarded" "ALPHA") (operator-indentation "guarded" "BETA")
+                   (operator-indentation "guarded" "GAMMA"))))
+      (let ((*indentation* (make-hash-table :test #'equal)))
+        (reset-indentation)
+        (dolist (ps packages) (ok (= 0 (learn-indentation (list ps)))))
+        (ok (= 1 (learn-indentation (list macros))))
+        (ok (equal '(1 1 nil) (learned))))
+      (let ((*indentation* (make-hash-table :test #'equal))
+            (model (build-package-model packages)))
+        (reset-indentation)
+        (ok (= 1 (learn-indentation (list macros) :packages model)))
+        (ok (equal '(1 1 nil) (learned)))
+        ;; the model given is only read
+        (learn-indentation (list (read-source "(defpackage :gamma (:use :alpha))")))
+        (ok (equal '(1 1 1) (learned)))
+        (ok (null (find-package-info model "GAMMA")))))))
+
 (deftest edits-reindent-inserted-code
   (ok (equal (run-op (lines "(defun f ()" "  (old))") '(0 3) #'replace-node
                      (lines "(when x" "(foo)" "(bar))"))

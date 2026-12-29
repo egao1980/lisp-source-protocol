@@ -744,18 +744,25 @@ there is no &BODY."
               ((and name (char= (char name 0) #\&)) nil)
               (t (incf count)))))))
 
-(defun learn-indentation (sources)
+(defun learn-indentation (sources &key packages)
   "Record the indentation of every DEFMACRO with a &BODY parameter in SOURCES
 (parsed sources), so code calling those macros indents like their definition
 says. 0.4.1 (#30): a macro is keyed by its home package (the IN-PACKAGE and
-DEFPACKAGE forms of SOURCES and earlier calls), so it applies where its name
-resolves to it, and by bare name only where the package is unknown
-(*INDENTATION-PACKAGE* NIL). Names with a rule in *INDENTATION* keep it.
-Returns the number of macros learned."
+DEFPACKAGE forms of SOURCES and earlier calls, and the package model PACKAGES,
+if given), so it applies where its name resolves to it, and by bare name only
+where the package is unknown (*INDENTATION-PACKAGE* NIL). Names with a rule in
+*INDENTATION* keep it. Returns the number of macros learned. The packages stay
+in *INDENTATION*, the sources do not (#59)."
   (let* ((previous (gethash :package-model *indentation*))
-         (model (build-package-model
-                 (union (and previous (package-model-sources previous)) sources)))
+         (model (make-instance 'package-model))
          (learned 0))
+    ;; a new model each time: another thread may be reading the previous one
+    (dolist (known (list previous packages))
+      (when known
+        (maphash (lambda (name info) (setf (gethash name (package-model-table model)) info))
+                 (package-model-table known))))
+    (dolist (ps sources)
+      (dolist (info (package-infos ps)) (add-package-info model info)))
     (setf (gethash :package-model *indentation*) model)
     (labels ((learn (ps form name n)
                (multiple-value-bind (home symbol)

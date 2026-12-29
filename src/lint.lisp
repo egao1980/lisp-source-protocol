@@ -22,7 +22,8 @@
                              :start (node-start node) :end (node-end node)))
 
 (defun lint (parsed &key (rules *lint-rules*) model)
-  "Run RULES over PARSED. MODEL defaults to a package model over PARSED alone."
+  "Run RULES over PARSED. MODEL defaults to a package model over PARSED alone;
+one over a whole project says which names its other files define."
   (let ((context (make-instance 'lint-context
                                 :model (or model (build-package-model (list parsed)))
                                 :parsed parsed)))
@@ -261,60 +262,54 @@ to INVOKE-RESTART / FIND-RESTART / INVOKE-RESTART-INTERACTIVELY."
              (and arg (eq (node-kind arg) :quote)
                   (alexandria:ensure-list (node-symbol-name (first (node-forms arg))))))))))
 
-(defun defined-names (sources)
-  "Upcased names defined across SOURCES: any def* form at any depth outside
-quoted data (so (unless (boundp ...) (defconstant ...)) counts), slot
-accessors, DEFSTRUCT functions, and any :ACCESSOR / :READER / :WRITER value."
-  (let ((names (make-hash-table :test #'equal)))
-    (labels ((note (n) (when n (setf (gethash n names) t)))
-             (visit (node)
-               (unless (or (eq (node-kind node) :quote) (feature-excluded-p node))
-                 (when (eq (node-kind node) :list)
-                   (let* ((forms (node-forms node))
-                          (head (node-head-name node)))
-                     (when (definition-operator-p head)
-                       (let ((name (definition-name-node node)))
-                         (when name
-                           (note (node-symbol-name name))
-                           (when (eq (node-kind name) :list)
-                             (note (node-symbol-name (first (node-forms name))))
-                             (note (node-symbol-name (second (node-forms name)))))))
-                       (cond ((member head '("DEFCLASS" "DEFINE-CONDITION") :test #'string=)
-                              (mapc #'note (slot-accessor-names node)))
-                             ((string= head "DEFSTRUCT")
-                              (mapc #'note (struct-defined-names node)))))
-                     (mapc #'note (restart-names head forms))
-                     (loop for (key value) on forms
-                           when (and value
-                                     (eq (node-kind key) :symbol)
-                                     (eq (symbol-token-package (node-value key)) :keyword)
-                                     (member (symbol-token-name (node-value key))
-                                             '("ACCESSOR" "READER" "WRITER") :test #'string=))
-                             do (note (node-symbol-name value)))))
-                 (mapc #'visit (node-forms node)))))
-      (dolist (ps sources names)
-        (mapc #'visit (parsed-source-forms ps))))))
-
-(defun model-defined-names (model)
-  "DEFINED-NAMES over the model's sources, computed once per model."
-  (or (package-model-defined-names model)
-      (setf (package-model-defined-names model)
-            (defined-names (package-model-sources model)))))
-
-(defun file-package-infos (parsed model)
-  (remove-if-not (lambda (info) (eq (package-info-source info) parsed))
-                 (remove-duplicates (alexandria:hash-table-values (package-model-table model)))))
+(defun note-defined-names (parsed names)
+  "Put the upcased names PARSED defines in the table NAMES, and return it: any
+def* form at any depth outside quoted data (so (unless (boundp ...) (defconstant
+...)) counts), slot accessors, DEFSTRUCT functions, and any :ACCESSOR / :READER
+/ :WRITER value."
+  (labels ((note (n) (when n (setf (gethash n names) t)))
+           (visit (node)
+             (unless (or (eq (node-kind node) :quote) (feature-excluded-p node))
+               (when (eq (node-kind node) :list)
+                 (let* ((forms (node-forms node))
+                        (head (node-head-name node)))
+                   (when (definition-operator-p head)
+                     (let ((name (definition-name-node node)))
+                       (when name
+                         (note (node-symbol-name name))
+                         (when (eq (node-kind name) :list)
+                           (note (node-symbol-name (first (node-forms name))))
+                           (note (node-symbol-name (second (node-forms name)))))))
+                     (cond ((member head '("DEFCLASS" "DEFINE-CONDITION") :test #'string=)
+                            (mapc #'note (slot-accessor-names node)))
+                           ((string= head "DEFSTRUCT")
+                            (mapc #'note (struct-defined-names node)))))
+                   (mapc #'note (restart-names head forms))
+                   (loop for (key value) on forms
+                         when (and value
+                                   (eq (node-kind key) :symbol)
+                                   (eq (symbol-token-package (node-value key)) :keyword)
+                                   (member (symbol-token-name (node-value key))
+                                           '("ACCESSOR" "READER" "WRITER") :test #'string=))
+                           do (note (node-symbol-name value)))))
+               (mapc #'visit (node-forms node)))))
+    (mapc #'visit (parsed-source-forms parsed))
+    names))
 
 (defmethod run-lint-rule ((rule (eql :undefined-export)) parsed context)
-  (let* ((model (lint-context-model context))
-         (defined (model-defined-names model)))
-    (loop for info in (file-package-infos parsed model)
-          append (loop for name in (package-info-exports info)
-                       unless (gethash name defined)
-                         collect (make-lint-diagnostic
-                                  :undefined-export :note (package-info-node info)
-                                  "~A exports ~A, which no analysed file defines"
-                                  (package-info-name info) name)))))
+  (let ((defined (package-model-defined-names (lint-context-model context)))
+        (own nil))                      ; for a model that was made without PARSED
+    (flet ((defined-p (name)
+             (or (gethash name defined)
+                 (gethash name (or own (setf own (note-defined-names parsed (make-hash-table :test #'equal))))))))
+      (loop for form in (package-forms parsed)
+            for info = (parse-package-form form parsed)
+            append (loop for name in (package-info-exports info)
+                         unless (defined-p name)
+                           collect (make-lint-diagnostic
+                                    :undefined-export :note form
+                                    "~A exports ~A, which no analysed file defines"
+                                    (package-info-name info) name))))))
 
 (defmethod run-lint-rule ((rule (eql :missing-docstring)) parsed context)
   (let* ((model (lint-context-model context))
