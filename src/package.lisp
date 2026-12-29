@@ -112,10 +112,15 @@
    #:package-info-shadows
    #:package-info-imports
    #:package-info-local-nicknames
-   #:package-info-node
-   #:package-info-source
+   #:package-info-path
+   #:package-info-start
+   #:package-info-end
+   #:package-info-line
+   #:package-info-column
+   #:package-forms
+   #:package-infos
+   #:add-package-info
    #:package-model
-   #:package-model-sources
    #:package-model-packages
    #:build-package-model
    #:find-package-info
@@ -227,4 +232,5 @@
    #:render-pattern
    #:check-pattern
    #:string-locator
-   #:locator-not-found-detail))
+   #:locator-not-found-detail
+   #:add-package-source))

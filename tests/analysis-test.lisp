@@ -46,13 +46,12 @@
 
 (deftest references-across-files
   (multiple-value-bind (model core app) (demo-model)
-    (declare (ignore core))
-    (let ((refs (find-references model "demo.core" "frob")))
+    (let ((refs (find-references model "demo.core" "frob" (list core app))))
       ;; the export, the defun name, and four calls in RUN
       (ok (= 6 (length refs)))
       (ok (= 4 (count app refs :key #'car))))
-    (ok (= 1 (length (find-definitions model "DC" "FROB"))))
-    (ok (null (find-references model "DEMO.APP" "FROB")))))
+    (ok (= 1 (length (find-definitions model "DC" "FROB" (list core app)))))
+    (ok (null (find-references model "DEMO.APP" "FROB" (list core app))))))
 
 (defun lint-kinds (source &rest args)
   (mapcar #'diagnostic-kind (apply #'lint (read-source source) args)))
@@ -146,3 +145,79 @@
          (b (read-source "(defpackage #:alpha (:use #:cl))"))
          (names (mapcar #'package-info-name (package-model-packages (build-package-model (list a b))))))
     (ok (equal names '("ALPHA" "ZETA")))))
+
+;; #59: a package model kept the parsed tree of every source
+(deftest package-info-says-where-the-form-is
+  (let* ((source (lines ";; a comment" "(progn" "  (defpackage #:zeta (:use #:cl) (:nicknames #:z)))"))
+         (info (find-package-info (build-package-model (list (read-source source :path "src/zeta.lisp"))) "z")))
+    (ok (equal "src/zeta.lisp" (package-info-path info)))
+    (ok (= 3 (package-info-line info)))
+    (ok (= 2 (package-info-column info)))
+    (ok (equal "(defpackage #:zeta (:use #:cl) (:nicknames #:z))"
+               (subseq source (package-info-start info) (package-info-end info))))))
+
+(deftest package-forms-of-a-source
+  (ok (equal '("(defpackage :a)" "(uiop:define-package :b)")
+             (mapcar #'node-text
+                     (package-forms (read-source (lines "(defpackage :a)" "(in-package :a)" "(defun f ())"
+                                                        "(eval-when (:execute) (uiop:define-package :b))")))))))
+
+(deftest package-model-one-source-at-a-time
+  (multiple-value-bind (whole core app) (demo-model)
+    (let ((model (build-package-model '())))
+      (ok (null (package-model-packages model)))
+      (dolist (ps (list core app))
+        (ok (eq model (add-package-source model ps))))
+      (flet ((names (model)
+               (mapcar (lambda (p) (list (package-info-name p) (package-info-exports p) (package-info-use p)))
+                       (package-model-packages model))))
+        (ok (equal (names whole) (names model))))
+      (ok (= 6 (length (find-references model "DC" "FROB" (list core app)))))
+      ;; the later source wins
+      (add-package-source model (read-source "(defpackage :demo.core (:export :other))"))
+      (ok (equal '("OTHER") (package-info-exports (find-package-info model "DEMO.CORE")))))))
+
+(deftest package-model-from-kept-infos
+  (multiple-value-bind (whole core app) (demo-model)
+    (let ((model (build-package-model '()))
+          (infos (package-infos core)))
+      (ok (equal '("DEMO.CORE" "DEMO.APP") (mapcar #'package-info-name infos)))
+      (dolist (info infos) (ok (eq model (add-package-info model info))))
+      (ok (eq (first infos) (find-package-info model "dc")))
+      (ok (equal (mapcar #'cdr (find-references whole "DC" "FROB" (list core app)))
+                 (mapcar #'cdr (find-references model "DC" "FROB" (list core app))))))))
+
+(deftest undefined-exports-with-a-model-of-the-project
+  (let* ((packages "(defpackage :p (:export :here :there :nowhere))")
+         (files (list packages "(defun here ())" "(defclass c () ((x :reader there)))"))
+         (model (build-package-model '())))
+    (dolist (file files) (add-package-source model (read-source file)))
+    ;; read again: the model does not know this PARSED-SOURCE, nor need to
+    (let ((found (lint (read-source packages) :model model :rules '(:undefined-export))))
+      (ok (= 1 (length found)))
+      (ok (search "NOWHERE" (diagnostic-message (first found))))
+      (ok (= 0 (diagnostic-start (first found))))
+      (ok (= (length packages) (diagnostic-end (first found)))))
+    ;; a file the model was made without still counts its own names
+    (ok (null (lint (read-source "(defpackage :q (:export :own)) (defun own ())")
+                    :model model :rules '(:undefined-export))))))
+
+#+sbcl
+(deftest package-model-does-not-keep-its-sources
+  (let ((model (build-package-model '()))
+        (pointers '())
+        (*indentation* (make-hash-table :test #'equal)))
+    (reset-indentation)
+    (flet ((add (n)
+             (let ((ps (read-source (format nil "(defpackage :p~D (:export :x)) (in-package :p~:*~D) (defmacro m (&body b) b)" n))))
+               (push (sb-ext:make-weak-pointer ps) pointers)
+               (push (sb-ext:make-weak-pointer (first (parsed-source-forms ps))) pointers)
+               (add-package-source model ps)
+               (learn-indentation (list ps)))))
+      (declare (notinline add))
+      (dotimes (n 50) (add n)))
+    (sb-ext:gc :full t)
+    (ok (= 50 (length (package-model-packages model))))
+    (ok (eql 0 (operator-indentation "m" "P7")))
+    ;; the stack may still name a few
+    (ok (< (count-if #'sb-ext:weak-pointer-value pointers) 10))))

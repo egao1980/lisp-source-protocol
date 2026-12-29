@@ -1014,13 +1014,13 @@ plan before committing any."
          (string-upcase new-name))
         (t new-name)))
 
-(defun rename-symbol (model package-name symbol-name new-name &key (sources (package-model-sources model)))
-  "One EDIT-PLAN per source that mentions PACKAGE-NAME::SYMBOL-NAME, renaming
-each mention (and DEFPACKAGE designators) to NEW-NAME. Package prefixes and
-the original case style are kept."
+(defun rename-symbol (model package-name symbol-name new-name sources)
+  "One EDIT-PLAN per source in SOURCES that mentions PACKAGE-NAME::SYMBOL-NAME,
+renaming each mention (and DEFPACKAGE designators) to NEW-NAME. Package prefixes
+and the original case style are kept."
   (read-edit-input new-name :min 1 :max 1)
   (let ((by-source (make-hash-table :test #'eq)))
-    (dolist (ref (find-references model package-name symbol-name :sources sources))
+    (dolist (ref (find-references model package-name symbol-name sources))
       (push (cdr ref) (gethash (car ref) by-source)))
     (loop for ps in sources
           for nodes = (gethash ps by-source)
@@ -1034,14 +1034,18 @@ the original case style are kept."
 
 (defun add-export (parsed package-name symbol-name)
   "Add SYMBOL-NAME to the :EXPORT option of PACKAGE-NAME's DEFPACKAGE in PARSED."
-  (let* ((model (build-package-model (list parsed)))
-         (info (find-package-info model package-name)))
-    (unless (and info (eq (package-info-source info) parsed))
+  (let* ((form (find-if (lambda (form)
+                          (let ((info (parse-package-form form parsed)))
+                            (member (string-upcase package-name)
+                                    (cons (package-info-name info) (package-info-nicknames info))
+                                    :test #'string=)))
+                        (package-forms parsed) :from-end t))
+         (info (and form (parse-package-form form parsed))))
+    (unless form
       (error 'locator-not-found :locator (list :package package-name)))
     (when (member (string-upcase symbol-name) (package-info-exports info) :test #'string=)
       (return-from add-export (plan parsed :add-export '())))
-    (let* ((form (package-info-node info))
-           (options (cddr (node-forms form)))
+    (let* ((options (cddr (node-forms form)))
            (exports (remove-if-not (lambda (o) (equal (option-name o) "EXPORT")) options))
            (option (car (last exports))))
       (if option

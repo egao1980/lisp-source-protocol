@@ -126,7 +126,7 @@
 
 (deftest rename-across-files
   (multiple-value-bind (model core app) (demo-model)
-    (let* ((plans (rename-symbol model "DEMO.CORE" "FROB" "twiddle"))
+    (let* ((plans (rename-symbol model "DEMO.CORE" "FROB" "twiddle" (list core app)))
            (texts (mapcar (lambda (p) (source-string (parsed-source-text (verify-plan p)))) plans)))
       (ok (= 2 (length plans)))
       (ok (search "#:twiddle" (first texts)) "defpackage export renamed")

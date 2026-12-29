@@ -156,7 +156,7 @@
              "insert before")
       (keeps (verified-text (wrap-node ps (locate ps "(wat _)") "progn"))
              "wrap the form holding a region")
-      (keeps (verified-text (first (rename-symbol (build-package-model (list ps)) "DEMO" "ADD-MODULE" "build")))
+      (keeps (verified-text (first (rename-symbol (build-package-model (list ps)) "DEMO" "ADD-MODULE" "build" (list ps))))
              "rename")
       (let ((plans (move-node ps (locate ps "(defparameter *form* _)")
                               ps (locate ps "(defun add-module ___)") :where :after)))

@@ -35,8 +35,9 @@ Lossless Common Lisp source trees on [Eclector](https://github.com/s-expressioni
 | `insertion-point`, `insert-at` | `where` `:first` / `:last`: a role target (`…/@body`, or a pattern's `(:target (:body))`) is its forms (empty: after docstring / declarations / lambda list); `@args` and a `defclass` `@body` are the list itself; any other list: first right after its head, last after its last element |
 | `outline` | top-level definitions with docstring, lambda list, package; also inside top-level wrappers (`progn`, `let`, `with-…`, project `&body` macros) |
 | `comment-blocks` / `comment-block-at` / `comment-block-p` | consecutive own-line `;` / `#| |#` comments as one `:comment-block` node; `replace-node` (comments and/or forms) and `delete-node` take it, other structural ops refuse it |
-| `build-package-model` / `resolve-symbol-token` / `package-at` | static package model from `defpackage` / `define-package` (`:use`, `:import-from`, `:shadow`, `:local-nicknames`, nicknames); host packages via `find-package` (lookup only) |
-| `find-references` / `find-definitions` | across sources, by resolved package + name; includes `defpackage` designators |
+| `build-package-model` / `resolve-symbol-token` / `package-at` | static package model from `defpackage` / `define-package` (`:use`, `:import-from`, `:shadow`, `:local-nicknames`, nicknames); host packages via `find-package` (lookup only). A model holds names and places (`package-info-path`, `-start`, `-end`, `-line`, `-column`), no parsed source (0.6.0) |
+| `add-package-source` / `package-infos` + `add-package-info` | fill a model (`(build-package-model '())`) one source at a time, or from the `package-info`s an index keeps for each file |
+| `find-references` / `find-definitions` | across the sources given (last argument, since 0.6.0), by resolved package + name; includes `defpackage` designators |
 | `lint` / `*lint-rules*` / `run-lint-rule` | `:unused-variable` `:missing-in-package` `:undefined-export` `:missing-docstring` `:asd-missing-component`; add a rule with an `eql` method |
 | `*source-features*` | feature list for `#+`/`#-` (default host `*features*`), compared by name: sets `feature-excluded-p`, never which forms exist |
 | `feature-excluded-p` / `feature-conditional-forms` / `feature-prefix` | an excluded `#+`/`#-`; a conditional's branch nodes; the `#-sbcl` prefix text a branch form sits under |
@@ -69,7 +70,7 @@ Operations never write text: each returns an `edit-plan` (non-overlapping replac
 | `wrap-node` `splice-node` `raise-node` `transpose-nodes` | `wrap-node` re-indents the wrapped form |
 | `move-node` | to before/after a target form, in the same file (one plan) or another (two plans: verify both, then commit) |
 | `slurp-forward` / `-backward`, `barf-forward` / `-backward` | proper `(…)` lists only |
-| `rename-symbol` | one plan per file; keeps package prefixes and case style; covers `defpackage` designators |
+| `rename-symbol` | one plan per file of the sources given; keeps package prefixes and case style; covers `defpackage` designators |
 | `add-export` | appends in the existing designator style, or adds an `(:export …)` option |
 | `repair-parens` | applies an `imbalance` fix; accepted only if problems decrease |
 
